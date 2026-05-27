@@ -8,7 +8,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private(set) var text: String = ""
     private var selection: Selection = .zero
 
-    var font: NSFont = .monospacedSystemFont(ofSize: 13, weight: .regular) {
+    var font: NSFont = NSFont(name: "Monaco", size: 14) ?? .monospacedSystemFont(ofSize: 14, weight: .regular) {
         didSet { invalidateLayout() }
     }
 
@@ -381,6 +381,23 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         let boundary = wordBoundary(in: text as NSString, from: selection.head, direction: +1)
         replaceCharacters(
             in: NSRange(location: selection.head, length: boundary - selection.head),
+            with: ""
+        )
+    }
+
+    private func deleteToLineStart() {
+        endTypingGroup()
+        if hasSelection {
+            replaceCharacters(in: selection.range, with: "")
+            return
+        }
+        let lay = currentLayout
+        guard !lay.lines.isEmpty else { return }
+        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        let lineStart = lay.lines[lineIdx].range.location
+        guard lineStart < selection.head else { return }
+        replaceCharacters(
+            in: NSRange(location: lineStart, length: selection.head - lineStart),
             with: ""
         )
     }
@@ -817,6 +834,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         case .deleteForward: deleteForward()
         case .deleteBackwardByWord: deleteBackwardByWord()
         case .deleteForwardByWord: deleteForwardByWord()
+        case .deleteToLineStart: deleteToLineStart()
         case .findNext: findNext()
         case .findPrevious: findPrevious()
         }
@@ -842,6 +860,9 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         let isAllowedControl = (v == 0x0A || v == 0x0D || v == 0x09)
         let isPrintable = v >= 0x20 && v != 0x7F
         if !(isAllowedControl || isPrintable) { return false }
+        // AppKit reports arrow / function / page keys as code points in the
+        // Apple private-use range. We never want to insert those literally.
+        if (0xF700...0xF8FF).contains(v) { return false }
         let mods = event.modifierFlags.intersection([.command, .control])
         if !mods.isEmpty { return false }
         insertText(chars)

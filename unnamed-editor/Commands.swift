@@ -30,6 +30,7 @@ enum EditorCommand: Equatable, Hashable {
     case deleteForward
     case deleteBackwardByWord
     case deleteForwardByWord
+    case deleteToLineStart
 
     // Find (also reachable via menu).
     case findNext

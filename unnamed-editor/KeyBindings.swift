@@ -96,10 +96,12 @@ struct KeyBindings {
         // on context; bind both representations so we're covered either way.
         bind(KeyChord(special: .delete), to: .deleteBackward)
         bind(KeyChord(special: .delete, modifiers: [.option]), to: .deleteBackwardByWord)
+        bind(KeyChord(special: .delete, modifiers: [.command]), to: .deleteToLineStart)
         bind(KeyChord(special: .delete, modifiers: [.shift]), to: .deleteBackward)
         let bksp = "\u{7F}"
         bind(KeyChord(character: bksp), to: .deleteBackward)
         bind(KeyChord(character: bksp, modifiers: [.option]), to: .deleteBackwardByWord)
+        bind(KeyChord(character: bksp, modifiers: [.command]), to: .deleteToLineStart)
         bind(KeyChord(character: bksp, modifiers: [.shift]), to: .deleteBackward)
 
         // Forward delete (Fn+backspace on laptops, Delete on extended kbs — 0xF728).
