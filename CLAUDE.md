@@ -9,7 +9,7 @@ Development is driven through `just` recipes that wrap `xcodebuild`:
 - `just build` — Debug build with filtered output (errors/warnings only).
 - `just build-verbose` — Full unfiltered `xcodebuild` log; use when the build itself misbehaves.
 - `just run` — Build + open the resulting `.app`.
-- `just launch` — Open the previously built `.app` without rebuilding.
+- `just build-release` — Release build.
 - `just test` — Run unit + UI tests via `xcodebuild test -destination platform=macOS`.
 - `just clean` — Wipe the local `build/` derived data (does not touch `~/Library/Developer/Xcode/DerivedData`).
 - `just lint` / `just format` — `swift-format` lint / in-place format (requires `brew install swift-format`).

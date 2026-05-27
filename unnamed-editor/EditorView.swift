@@ -71,12 +71,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        startCursorBlink()
+        setupCaretLayer()
     }
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        cursorBlinkTimer?.invalidate()
         typingGroupTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
@@ -126,27 +125,71 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     var caret: Int { selection.head }
     var textLength: Int { (text as NSString).length }
 
-    // MARK: - Cursor blink
+    // MARK: - Caret
 
-    private var cursorBlinkTimer: Timer?
-    private var cursorOn: Bool = true
+    /// Caret rendered as a sublayer so we can fade opacity on the compositor
+    /// instead of toggling on/off in `draw(_:)`. Matches TextEdit's smooth
+    /// pulse rather than a hard blink.
+    private let caretLayer = CALayer()
+    private static let caretAnimationKey = "caretPulse"
+    private static let caretFadeDuration: CFTimeInterval = 1.06
 
-    private func startCursorBlink() {
-        cursorBlinkTimer?.invalidate()
-        cursorOn = true
-        let t = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            self.cursorOn.toggle()
-            if let r = self.caretRect { self.setNeedsDisplay(r.insetBy(dx: -1, dy: -1)) }
+    private func setupCaretLayer() {
+        caretLayer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
+        caretLayer.isHidden = true
+        caretLayer.backgroundColor = caretColorForCurrentAppearance()
+        layer?.addSublayer(caretLayer)
+    }
+
+    private func caretColorForCurrentAppearance() -> CGColor {
+        var cg: CGColor = NSColor.textInsertionPointColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            cg = NSColor.textInsertionPointColor.cgColor
         }
-        RunLoop.current.add(t, forMode: .common)
-        cursorBlinkTimer = t
+        return cg
     }
-    private func resetBlink() {
-        cursorOn = true
-        startCursorBlink()
-        needsDisplay = true
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        caretLayer.backgroundColor = caretColorForCurrentAppearance()
     }
+
+    /// Re-position the caret layer and (re)start its pulse animation so the
+    /// caret is fully visible immediately after motion / typing / focus change.
+    private func updateCaret() {
+        let visible =
+            !hasSelection
+            && window?.isKeyWindow == true
+            && window?.firstResponder === self
+        guard visible, let rect = caretRect else {
+            caretLayer.isHidden = true
+            caretLayer.removeAnimation(forKey: Self.caretAnimationKey)
+            return
+        }
+        caretLayer.isHidden = false
+        caretLayer.frame = rect
+        startCaretAnimation()
+    }
+
+    private func startCaretAnimation() {
+        caretLayer.removeAnimation(forKey: Self.caretAnimationKey)
+        let anim = CAKeyframeAnimation(keyPath: "opacity")
+        // Long hold-on, brief fade-out, hold-off, fade-in. Mirrors TextEdit's
+        // pulse: most of the cycle the caret is fully visible.
+        anim.values = [1.0, 1.0, 0.0, 0.0, 1.0]
+        anim.keyTimes = [0.0, 0.45, 0.55, 0.95, 1.0]
+        anim.timingFunctions = [
+            CAMediaTimingFunction(name: .linear),
+            CAMediaTimingFunction(name: .easeInEaseOut),
+            CAMediaTimingFunction(name: .linear),
+            CAMediaTimingFunction(name: .easeInEaseOut),
+        ]
+        anim.duration = Self.caretFadeDuration
+        anim.repeatCount = .infinity
+        caretLayer.add(anim, forKey: Self.caretAnimationKey)
+    }
+
+    private func resetBlink() { updateCaret() }
 
     // MARK: - Drawing
 
@@ -188,12 +231,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         }
         ctx.restoreGState()
 
-        if !hasSelection, cursorOn, window?.isKeyWindow == true, window?.firstResponder === self,
-            let rect = caretRect
-        {
-            NSColor.textColor.setFill()
-            rect.fill()
-        }
+        updateCaret()
     }
 
     private var caretRect: CGRect? {
@@ -912,9 +950,41 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
     override func resignFirstResponder() -> Bool {
         endTypingGroup()
+        updateCaret()
         needsDisplay = true
         return super.resignFirstResponder()
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSWindow.didBecomeKeyNotification,
+            object: nil
+        )
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSWindow.didResignKeyNotification,
+            object: nil
+        )
+        if let w = window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowKeyChanged(_:)),
+                name: NSWindow.didBecomeKeyNotification,
+                object: w
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowKeyChanged(_:)),
+                name: NSWindow.didResignKeyNotification,
+                object: w
+            )
+        }
+        updateCaret()
+    }
+
+    @objc private func windowKeyChanged(_ note: Notification) { updateCaret() }
 
     // MARK: - Loading
 
