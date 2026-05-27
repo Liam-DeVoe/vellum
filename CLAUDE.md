@@ -1,0 +1,71 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+Development is driven through `just` recipes that wrap `xcodebuild`:
+
+- `just build` — Debug build with filtered output (errors/warnings only).
+- `just build-verbose` — Full unfiltered `xcodebuild` log; use when the build itself misbehaves.
+- `just run` — Build + open the resulting `.app`.
+- `just launch` — Open the previously built `.app` without rebuilding.
+- `just test` — Run unit + UI tests via `xcodebuild test -destination platform=macOS`.
+- `just clean` — Wipe the local `build/` derived data (does not touch `~/Library/Developer/Xcode/DerivedData`).
+- `just lint` / `just format` — `swift-format` lint / in-place format (requires `brew install swift-format`).
+- `just xcode` — Open the `.xcodeproj` in Xcode.
+
+Derived data goes to `./build/` (a project-local override; gitignored). The built app lives at `build/Build/Products/Debug/unnamed-editor.app`.
+
+Running a single test: `xcodebuild test -project unnamed-editor.xcodeproj -scheme unnamed-editor -destination 'platform=macOS' -only-testing:unnamed-editorTests/unnamed_editorTests/<methodName>` (replace the suite/method as needed; same `-only-testing:` flag works for UI tests with `unnamed-editorUITests/...`).
+
+## Architecture
+
+This is a native macOS text editor built **directly on AppKit + Core Text**. There is no Storyboard, no XIB, no SwiftUI, and no `NSTextView`/`NSTextStorage` — `main.swift` boots `NSApplication` manually and installs `AppDelegate`. Likewise there is no `NSDocument` subclass; window controllers are owned by `AppDelegate.controllers`.
+
+### Big-picture layering
+
+```
+main.swift
+  └── AppDelegate            (app lifecycle, menu bar, document tracking)
+        └── EditorWindowController  (window + scroll view + find bar; file I/O)
+              ├── EditorView        (the actual text editor — custom NSView)
+              │     └── TextLayout / layoutText()   (Layout.swift, Core Text)
+              │     └── wordBoundary / wordRange    (WordBoundary.swift)
+              └── FindBar           (find/replace UI strip above the editor)
+```
+
+### EditorView (the heart of the project)
+
+`EditorView` is a custom `NSView` that implements text editing from scratch. It does **not** use `NSTextView`/`NSLayoutManager`/`NSTextStorage`. Key invariants to keep in mind when touching it:
+
+- **Text storage** is a plain `String` (`text`). All offsets are UTF-16 indices into `text as NSString` — surrogate pairs are handled explicitly in `deleteBackward`/`deleteForward`/`moveHorizontal`.
+- **Selection** is represented by `anchor` + `head` (both UTF-16 offsets). `head` is the moving end; `anchor` is the fixed end. `selectionRange` is derived. `hasSelection == (anchor != head)`.
+- **Affinity** (`WordBoundary.swift`) resolves the ambiguity at soft-wrap boundaries where one UTF-16 offset lives at both the end of line N and the start of line N+1. `.upstream` = render at end of previous line; `.downstream` = render at start of next line. Many movement/selection paths must thread affinity through correctly — see `moveVertical`, `moveToVisualLineEnd`, `charIndexAndAffinity`, and `TextLayout.lineIndex(forCharIndex:affinity:)`.
+- **Layout cache**: `cachedLayout` is invalidated by width change or text change. `intrinsicContentSize.height` is driven by `currentLayout.totalHeight`; `syncFrameHeight()` keeps the frame consistent so the enclosing `NSScrollView` scrolls correctly. The view is `isFlipped` (y grows downward).
+- **Undo/coalescing**: Single-character printable typing flows through `extendTypingGroup()` which opens an undo group and arms a 0.5s idle timer (`typingGroupIdleTimeout`) to close it. Anything else (delete, paste, caret moves, find/replace, indent) calls `endTypingGroup()` first. `replaceCharacters(in:with:coalescable:)` is the single mutation entry point — it registers the inverse op with the `UndoManager`, restores prior selection on undo, and triggers layout + search re-computation + `onChange`.
+- **Search**: matches are case-insensitive substring (`NSString.range(of:options:)`), recomputed on every text change. `currentMatchIndex` is preserved across edits where possible. Highlights are painted by `draw(_:)` *under* the selection.
+- **Keyboard**: `keyDown` does not delegate to `interpretKeyEvents`/`NSTextInputClient` — it dispatches `event.specialKey` and raw `unicodeScalars` directly. Modifier semantics follow macOS conventions (`⌘←` = visual line start, `⌥←` = previous word, `⌘↑` = document start, etc.). IME / dead-key composition is **not** implemented.
+- **Indent/outdent**: operate on every logical line touched by the selection. `lineStartsTouched` walks the string explicitly (not the layout cache) because indent acts on logical, not visual, lines. Tab on a non-selection just inserts a literal `\t`.
+
+### TextLayout (`Layout.swift`)
+
+`layoutText` runs `CTTypesetterSuggestLineBreak` line-by-line and builds `LayoutLine` records with absolute `baselineY`/`topY` coordinates in the view's flipped space. Two subtleties:
+
+1. **Uniform line height** is derived from the font metrics — fine for monospaced text, but mixed-size runs would need a redesign.
+2. **Trailing-newline empty line**: when `text` ends in `\n` or `\r`, an extra zero-length `LayoutLine` is appended at offset `length` so the caret can sit on the "next" line.
+
+### EditorWindowController
+
+Each window owns one `EditorView` inside an `NSScrollView`, plus a `FindBar` pinned to the top (toggled by `findBarVisible`). `layoutContent()` is called from `windowDidResize` and on find-bar visibility changes. File I/O is plain `String(contentsOf:)` / `text.write(to:)` UTF-8; dirty tracking comes from `editor.onChange`. Find actions (`performFindAction`, `findNextAction`, etc.) are routed through the responder chain from the menu bar — they require the window controller to be in the chain (it is, because `NSWindowController` sits between `NSWindow` and `NSApplication`).
+
+### Sandbox
+
+The app is sandboxed (`unnamed_editor.entitlements`) with `com.apple.security.files.user-selected.read-write` — file access is granted only through `NSOpenPanel`/`NSSavePanel`, so don't add code paths that read/write arbitrary paths without going through those panels.
+
+## Conventions
+
+- All character offsets are UTF-16 (`NSString.length`), not `String.Index` or Unicode scalars. Be careful at surrogate-pair boundaries.
+- Y coordinates inside the editor are in flipped space (y grows downward).
+- Any mutation to `text` should go through `replaceCharacters(in:with:coalescable:)` so undo, layout invalidation, search re-computation, scroll-to-caret, and `onChange` all happen.
+- Movement methods that change `head` must update `preferredX` (set to a column for vertical moves, `nil` otherwise) and call `endTypingGroup()` to close any open typing-coalesce group.

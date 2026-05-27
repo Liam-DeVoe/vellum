@@ -23,12 +23,23 @@ struct TextLayout {
     let totalHeight: CGFloat
     let lineHeight: CGFloat
 
-    /// Index of the line that visually contains `charIndex`.
-    /// At a soft- or hard-wrap boundary, prefers the later line (start of next).
-    func lineIndex(forCharIndex charIndex: Int) -> Int {
+    /// Index of the line that visually contains `charIndex`. At a soft-wrap
+    /// boundary the same character index lives at both `end-of-K` and
+    /// `start-of-K+1`; `affinity` resolves the ambiguity.
+    func lineIndex(forCharIndex charIndex: Int, affinity: Affinity = .downstream) -> Int {
         for (i, line) in lines.enumerated() {
             let end = line.range.location + line.range.length
-            if charIndex < end { return i }
+            if charIndex < end {
+                // Upstream affinity at a soft-wrap boundary: the previous line
+                // ended at exactly this position with no hard newline, so the
+                // caret should render at its end rather than at our start.
+                if affinity == .upstream, i > 0, charIndex == line.range.location {
+                    let prev = lines[i - 1]
+                    let prevEnd = prev.range.location + prev.range.length
+                    if prevEnd == charIndex { return i - 1 }
+                }
+                return i
+            }
             if i == lines.count - 1 && charIndex == end { return i }
         }
         return max(0, lines.count - 1)
@@ -37,9 +48,7 @@ struct TextLayout {
     func lineIndex(forY y: CGFloat) -> Int {
         guard let first = lines.first else { return 0 }
         if y < first.topY { return 0 }
-        for (i, line) in lines.enumerated() {
-            if y < line.bottomY { return i }
-        }
+        for (i, line) in lines.enumerated() { if y < line.bottomY { return i } }
         return max(0, lines.count - 1)
     }
 }
@@ -54,10 +63,7 @@ func layoutText(
     topInset: CGFloat,
     bottomInset: CGFloat
 ) -> TextLayout {
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: font,
-        .foregroundColor: NSColor.textColor,
-    ]
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.textColor]
     let attributed = NSAttributedString(string: text, attributes: attrs)
     let ns = text as NSString
     let length = ns.length
@@ -72,14 +78,16 @@ func layoutText(
 
     func appendLine(_ ctLine: CTLine, range: NSRange) {
         let baselineY = firstBaseline + CGFloat(lines.count) * lineHeight
-        lines.append(LayoutLine(
-            line: ctLine,
-            range: range,
-            baselineY: baselineY,
-            ascent: ascent,
-            descent: descent,
-            leading: leading
-        ))
+        lines.append(
+            LayoutLine(
+                line: ctLine,
+                range: range,
+                baselineY: baselineY,
+                ascent: ascent,
+                descent: descent,
+                leading: leading
+            )
+        )
     }
 
     if length == 0 {

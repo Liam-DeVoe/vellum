@@ -1,0 +1,54 @@
+included:
+  - unnamed-editor
+
+excluded:
+  - build
+  - .build
+
+disabled_rules:
+  - trailing_whitespace
+  - trailing_newline
+  - opening_brace
+  - statement_position
+  - colon
+  - comma
+  - operator_whitespace
+  - return_arrow_whitespace
+  - vertical_whitespace
+  - line_length
+  - todo
+  - cyclomatic_complexity
+  - identifier_name
+  - file_length
+  - function_body_length
+  - type_body_length
+
+opt_in_rules:
+  - empty_count
+  - empty_string
+  - explicit_init
+  - first_where
+  - last_where
+  - contains_over_first_not_nil
+  - contains_over_filter_count
+  - contains_over_filter_is_empty
+  - flatmap_over_map_reduce
+  - reduce_into
+  - sorted_first_last
+  - toggle_bool
+  - unused_import
+  - redundant_nil_coalescing
+  - redundant_type_annotation
+  - closure_end_indentation
+  - closure_spacing
+  - fatal_error_message
+  - force_unwrapping
+  - implicitly_unwrapped_optional
+  - overridden_super_call
+  - prohibited_super_call
+  - prefer_self_type_over_type_of_self
+  - convenience_type
+  - discouraged_optional_boolean
+  - discouraged_optional_collection
+  - empty_collection_literal
+

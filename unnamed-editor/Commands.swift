@@ -1,0 +1,39 @@
+import Foundation
+
+/// Every user-invokable editor action. The keymap maps key chords to one of
+/// these; `EditorView.execute(_:)` dispatches. Adding a new action is a matter
+/// of adding a case here, a binding (if it should be keyboard-triggerable),
+/// and a branch in `execute`.
+enum EditorCommand: Equatable, Hashable {
+    // Caret motion. `extending == true` is the shift-arrow flavor: anchor
+    // stays put, head moves.
+    case moveLeft(extending: Bool)
+    case moveRight(extending: Bool)
+    case moveUp(extending: Bool)
+    case moveDown(extending: Bool)
+    case moveLeftByWord(extending: Bool)
+    case moveRightByWord(extending: Bool)
+    case moveToLineStart(extending: Bool)
+    case moveToLineEnd(extending: Bool)
+    case moveToDocumentStart(extending: Bool)
+    case moveToDocumentEnd(extending: Bool)
+    case movePageUp(extending: Bool)
+    case movePageDown(extending: Bool)
+
+    // Insertion.
+    case insertNewline
+    case insertTab
+    /// Tab key. Indents the selection if one is active, else inserts a literal tab.
+    case indentOrInsertTab
+    case outdent
+
+    // Deletion.
+    case deleteBackward
+    case deleteForward
+    case deleteBackwardByWord
+    case deleteForwardByWord
+
+    // Find (also reachable via menu).
+    case findNext
+    case findPrevious
+}

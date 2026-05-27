@@ -6,25 +6,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     // MARK: - State
 
     private(set) var text: String = ""
-
-    /// UTF-16 offset where the selection began. When `anchor == head`, the
-    /// selection is collapsed and this is the caret position.
-    private(set) var anchor: Int = 0
-    private(set) var head: Int = 0
-
-    /// X-position preserved across vertical caret movement so up/down/up
-    /// returns to the original column.
-    private var preferredX: CGFloat?
+    private var selection: Selection = .zero
 
     var font: NSFont = .monospacedSystemFont(ofSize: 13, weight: .regular) {
         didSet { invalidateLayout() }
     }
 
-    let horizontalPadding: CGFloat = 8
-    let verticalPadding: CGFloat = 8
+    /// Map from key chords to editor commands. Mutable so callers can rebind.
+    var keyBindings = KeyBindings()
 
-    /// Fired whenever the text mutates. Window controller uses this to flip
-    /// the dirty flag.
+    let horizontalPadding: CGFloat = 5
+    let verticalPadding: CGFloat = 0
+
     var onChange: (() -> Void)?
 
     // MARK: - Layout cache
@@ -34,9 +27,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     private var currentLayout: TextLayout {
         let width = max(1, bounds.width - 2 * horizontalPadding)
-        if let l = cachedLayout, cachedLayoutWidth == width {
-            return l
-        }
+        if let l = cachedLayout, cachedLayoutWidth == width { return l }
         let l = layoutText(
             text,
             font: font,
@@ -57,17 +48,21 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         needsDisplay = true
     }
 
-    /// Resize our own frame so it matches the laid-out content height. This
-    /// is what gives NSScrollView the right document size for scrolling.
     private func syncFrameHeight() {
-        let needed = currentLayout.totalHeight
-        if abs(frame.height - needed) > 0.5 {
-            super.setFrameSize(NSSize(width: frame.width, height: needed))
+        let target = targetFrameHeight
+        if abs(frame.height - target) > 0.5 {
+            super.setFrameSize(NSSize(width: frame.width, height: target))
         }
     }
 
+    private var targetFrameHeight: CGFloat {
+        let needed = currentLayout.totalHeight
+        let minHeight = enclosingScrollView?.contentSize.height ?? 0
+        return max(needed, minHeight)
+    }
+
     override var intrinsicContentSize: NSSize {
-        return NSSize(width: NSView.noIntrinsicMetric, height: currentLayout.totalHeight)
+        return NSSize(width: NSView.noIntrinsicMetric, height: targetFrameHeight)
     }
 
     // MARK: - Init
@@ -80,14 +75,37 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit { cursorBlinkTimer?.invalidate() }
+    deinit {
+        cursorBlinkTimer?.invalidate()
+        typingGroupTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSView.frameDidChangeNotification,
+            object: nil
+        )
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(scrollClipFrameChanged(_:)),
+                name: NSView.frameDidChangeNotification,
+                object: clip
+            )
+            syncFrameHeight()
+        }
+    }
+
+    @objc private func scrollClipFrameChanged(_ note: Notification) { syncFrameHeight() }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .iBeam)
-    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
 
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = newSize.width != frame.width
@@ -101,14 +119,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         syncFrameHeight()
     }
 
-    // MARK: - Selection accessors
+    // MARK: - Public selection accessors
 
-    var selectionRange: NSRange {
-        let lo = min(anchor, head)
-        return NSRange(location: lo, length: abs(anchor - head))
-    }
-    var hasSelection: Bool { anchor != head }
-    var caret: Int { head }
+    var selectionRange: NSRange { selection.range }
+    var hasSelection: Bool { !selection.isCaret }
+    var caret: Int { selection.head }
     var textLength: Int { (text as NSString).length }
 
     // MARK: - Cursor blink
@@ -119,13 +134,13 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private func startCursorBlink() {
         cursorBlinkTimer?.invalidate()
         cursorOn = true
-        cursorBlinkTimer = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.cursorOn.toggle()
             if let r = self.caretRect { self.setNeedsDisplay(r.insetBy(dx: -1, dy: -1)) }
         }
-        // Keep the timer firing while the user is dragging / scrolling.
-        RunLoop.current.add(cursorBlinkTimer!, forMode: .common)
+        RunLoop.current.add(t, forMode: .common)
+        cursorBlinkTimer = t
     }
     private func resetBlink() {
         cursorOn = true
@@ -142,18 +157,25 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let lay = currentLayout
 
-        // Selection highlight.
-        if hasSelection {
-            let selColor: NSColor = (window?.isKeyWindow ?? false)
-                ? .selectedTextBackgroundColor
-                : .unemphasizedSelectedTextBackgroundColor
-            selColor.setFill()
-            for rect in selectionRects(for: selectionRange, in: lay) {
-                rect.fill()
+        if !searchMatches.isEmpty {
+            for (i, r) in searchMatches.enumerated() {
+                let color: NSColor =
+                    (i == currentMatchIndex)
+                    ? NSColor.systemOrange.withAlphaComponent(0.55)
+                    : NSColor.systemYellow.withAlphaComponent(0.35)
+                color.setFill()
+                for rect in selectionRects(for: r, in: lay) { rect.fill() }
             }
         }
 
-        // Text glyphs.
+        if hasSelection {
+            let selColor: NSColor =
+                (window?.isKeyWindow ?? false)
+                ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor
+            selColor.setFill()
+            for rect in selectionRects(for: selection.range, in: lay) { rect.fill() }
+        }
+
         ctx.saveGState()
         ctx.textMatrix = .identity
         for line in lay.lines {
@@ -166,12 +188,9 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         }
         ctx.restoreGState()
 
-        // Caret.
-        if !hasSelection,
-           cursorOn,
-           window?.isKeyWindow == true,
-           window?.firstResponder === self,
-           let rect = caretRect {
+        if !hasSelection, cursorOn, window?.isKeyWindow == true, window?.firstResponder === self,
+            let rect = caretRect
+        {
             NSColor.textColor.setFill()
             rect.fill()
         }
@@ -180,15 +199,16 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private var caretRect: CGRect? {
         let lay = currentLayout
         guard !lay.lines.isEmpty else { return nil }
-        let idx = lay.lineIndex(forCharIndex: caret)
+        let idx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
         let line = lay.lines[idx]
-        let x = CTLineGetOffsetForStringIndex(line.line, caret, nil)
-        return CGRect(
-            x: horizontalPadding + x,
-            y: line.topY,
-            width: 2,
-            height: line.height
-        )
+        let lineEnd = line.range.location + line.range.length
+        let x: CGFloat
+        if selection.affinity == .upstream && selection.head == lineEnd {
+            x = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
+        } else {
+            x = CTLineGetOffsetForStringIndex(line.line, selection.head, nil)
+        }
+        return CGRect(x: horizontalPadding + x, y: line.topY, width: 2, height: line.height)
     }
 
     private func selectionRects(for range: NSRange, in lay: TextLayout) -> [CGRect] {
@@ -200,41 +220,40 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             let lineStart = line.range.location
             let lineEnd = line.range.location + line.range.length
             if lineEnd < start || lineStart > end { continue }
+            if line.range.length == 0 && lineStart == end { continue }
             let segStart = max(start, lineStart)
             let segEnd = min(end, lineEnd)
             let x1 = CTLineGetOffsetForStringIndex(line.line, segStart, nil)
             var x2 = CTLineGetOffsetForStringIndex(line.line, segEnd, nil)
-            // Selection that crosses a newline: visually extend to right edge.
             if end > lineEnd {
                 let lineWidth = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
                 x2 = max(x2, lineWidth) + font.pointSize * 0.4
             }
             if x2 <= x1 { continue }
-            rects.append(CGRect(
-                x: horizontalPadding + x1,
-                y: line.topY,
-                width: x2 - x1,
-                height: line.height
-            ))
+            rects.append(
+                CGRect(x: horizontalPadding + x1, y: line.topY, width: x2 - x1, height: line.height)
+            )
         }
         return rects
     }
 
-    // MARK: - Editing (with undo)
+    // MARK: - Editing (with coalesced undo)
 
-    func replaceCharacters(in range: NSRange, with replacement: String) {
+    func replaceCharacters(in range: NSRange, with replacement: String, coalescable: Bool = false) {
         let ns = text as NSString
-        let oldRange = range
         let oldSubstring = ns.substring(with: range)
 
+        if !coalescable { endTypingGroup() }
+
         if let undo = undoManager {
-            let invertedRange = NSRange(location: range.location, length: (replacement as NSString).length)
-            let priorAnchor = anchor
-            let priorHead = head
+            let invertedRange = NSRange(
+                location: range.location,
+                length: (replacement as NSString).length
+            )
+            let priorSelection = selection
             undo.registerUndo(withTarget: self) { target in
                 target.replaceCharacters(in: invertedRange, with: oldSubstring)
-                target.anchor = priorAnchor
-                target.head = priorHead
+                target.selection = priorSelection
                 target.needsDisplay = true
             }
             if oldSubstring.isEmpty {
@@ -248,95 +267,183 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
         text = ns.replacingCharacters(in: range, with: replacement)
         let newCaret = range.location + (replacement as NSString).length
-        anchor = newCaret
-        head = newCaret
-        preferredX = nil
+        selection = .caret(at: newCaret)
         invalidateLayout()
+        invalidateSearchMatches()
         resetBlink()
         scrollCaretIntoView()
         onChange?()
-        _ = oldRange  // captured by undo closure above
     }
 
     private func insertText(_ str: String) {
-        replaceCharacters(in: selectionRange, with: str)
+        let isSingleChar =
+            !hasSelection && (str as NSString).length == 1
+            && str.unicodeScalars.first.map { $0.value >= 0x20 && $0.value != 0x09 } == true
+        if isSingleChar {
+            extendTypingGroup()
+            replaceCharacters(
+                in: NSRange(location: selection.head, length: 0),
+                with: str,
+                coalescable: true
+            )
+        } else {
+            replaceCharacters(in: selection.range, with: str)
+        }
     }
 
     private func deleteBackward() {
+        endTypingGroup()
         if hasSelection {
-            replaceCharacters(in: selectionRange, with: "")
+            replaceCharacters(in: selection.range, with: "")
             return
         }
-        guard caret > 0 else { return }
+        guard selection.head > 0 else { return }
         let ns = text as NSString
-        var start = caret - 1
+        var start = selection.head - 1
         let c = ns.character(at: start)
         if (0xDC00...0xDFFF).contains(c) && start > 0 { start -= 1 }
-        replaceCharacters(in: NSRange(location: start, length: caret - start), with: "")
+        replaceCharacters(in: NSRange(location: start, length: selection.head - start), with: "")
     }
 
     private func deleteForward() {
+        endTypingGroup()
         if hasSelection {
-            replaceCharacters(in: selectionRange, with: "")
+            replaceCharacters(in: selection.range, with: "")
             return
         }
         let ns = text as NSString
-        guard caret < ns.length else { return }
+        guard selection.head < ns.length else { return }
         var len = 1
-        let c = ns.character(at: caret)
-        if (0xD800...0xDBFF).contains(c) && caret + 1 < ns.length { len = 2 }
-        replaceCharacters(in: NSRange(location: caret, length: len), with: "")
+        let c = ns.character(at: selection.head)
+        if (0xD800...0xDBFF).contains(c) && selection.head + 1 < ns.length { len = 2 }
+        replaceCharacters(in: NSRange(location: selection.head, length: len), with: "")
+    }
+
+    private func deleteBackwardByWord() {
+        endTypingGroup()
+        if hasSelection {
+            replaceCharacters(in: selection.range, with: "")
+            return
+        }
+        guard selection.head > 0 else { return }
+        let boundary = wordBoundary(in: text as NSString, from: selection.head, direction: -1)
+        replaceCharacters(
+            in: NSRange(location: boundary, length: selection.head - boundary),
+            with: ""
+        )
+    }
+
+    private func deleteForwardByWord() {
+        endTypingGroup()
+        if hasSelection {
+            replaceCharacters(in: selection.range, with: "")
+            return
+        }
+        guard selection.head < textLength else { return }
+        let boundary = wordBoundary(in: text as NSString, from: selection.head, direction: +1)
+        replaceCharacters(
+            in: NSRange(location: selection.head, length: boundary - selection.head),
+            with: ""
+        )
+    }
+
+    // MARK: - Typing coalescing
+
+    private var typingGroupActive = false
+    private var typingGroupTimer: Timer?
+    private let typingGroupIdleTimeout: TimeInterval = 0.5
+
+    private func extendTypingGroup() {
+        if !typingGroupActive {
+            undoManager?.beginUndoGrouping()
+            typingGroupActive = true
+        }
+        typingGroupTimer?.invalidate()
+        let t = Timer.scheduledTimer(withTimeInterval: typingGroupIdleTimeout, repeats: false) {
+            [weak self] _ in self?.endTypingGroup()
+        }
+        RunLoop.current.add(t, forMode: .common)
+        typingGroupTimer = t
+    }
+
+    private func endTypingGroup() {
+        guard typingGroupActive else { return }
+        typingGroupTimer?.invalidate()
+        typingGroupTimer = nil
+        undoManager?.endUndoGrouping()
+        typingGroupActive = false
     }
 
     // MARK: - Caret movement
 
-    func setSelection(_ range: NSRange) {
+    func setSelection(_ range: NSRange, affinity: Affinity = .downstream) {
+        endTypingGroup()
         let n = textLength
-        let lo = max(0, min(n, range.location))
-        let hi = max(0, min(n, range.location + range.length))
-        anchor = lo
-        head = hi
-        preferredX = nil
+        selection.anchor = max(0, min(n, range.location))
+        selection.head = max(0, min(n, range.location + range.length))
+        selection.affinity = affinity
+        selection.preferredX = nil
         resetBlink()
         scrollCaretIntoView()
         needsDisplay = true
     }
 
-    func setCaret(_ position: Int, extending: Bool = false) {
-        let n = textLength
-        let p = max(0, min(n, position))
-        if extending { head = p } else { anchor = p; head = p }
-        preferredX = nil
+    func setCaret(_ position: Int, extending: Bool = false, affinity: Affinity = .downstream) {
+        endTypingGroup()
+        let p = max(0, min(textLength, position))
+        if extending {
+            selection.head = p
+        } else {
+            selection.anchor = p
+            selection.head = p
+        }
+        selection.affinity = affinity
+        selection.preferredX = nil
         resetBlink()
         scrollCaretIntoView()
         needsDisplay = true
     }
 
     private func moveHorizontal(_ delta: Int, extending: Bool) {
-        let ns = text as NSString
         if hasSelection && !extending {
-            let sel = selectionRange
-            setCaret(delta > 0 ? sel.location + sel.length : sel.location)
+            setCaret(delta > 0 ? selection.high : selection.low)
             return
         }
-        var pos = head + delta
+        let ns = text as NSString
+        var pos = selection.head + delta
         if pos > 0 && pos < ns.length {
             let c = ns.character(at: pos)
-            if (0xDC00...0xDFFF).contains(c) {
-                pos += (delta > 0 ? 1 : -1)
-            }
+            if (0xDC00...0xDFFF).contains(c) { pos += (delta > 0 ? 1 : -1) }
         }
+        setCaret(pos, extending: extending)
+    }
+
+    private func moveHorizontalByWord(_ delta: Int, extending: Bool) {
+        if hasSelection && !extending {
+            setCaret(delta > 0 ? selection.high : selection.low)
+            return
+        }
+        let pos = wordBoundary(in: text as NSString, from: selection.head, direction: delta)
         setCaret(pos, extending: extending)
     }
 
     private func moveVertical(_ delta: Int, extending: Bool) {
         let lay = currentLayout
-        let lineIdx = lay.lineIndex(forCharIndex: head)
+        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
         let line = lay.lines[lineIdx]
-        let currentX = preferredX ?? CTLineGetOffsetForStringIndex(line.line, head, nil)
+        let lineEnd = line.range.location + line.range.length
+        let currentX: CGFloat
+        if let px = selection.preferredX {
+            currentX = px
+        } else if selection.affinity == .upstream && selection.head == lineEnd {
+            currentX = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
+        } else {
+            currentX = CTLineGetOffsetForStringIndex(line.line, selection.head, nil)
+        }
 
         let targetIdx = lineIdx + delta
-        let newPos: Int
+        var newPos: Int
+        var newAffinity: Affinity = .downstream
         if targetIdx < 0 {
             newPos = 0
         } else if targetIdx >= lay.lines.count {
@@ -347,20 +454,90 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             if raw == kCFNotFound {
                 newPos = target.range.location
             } else {
-                let lineEnd = target.range.location + target.range.length
-                var p = max(target.range.location, min(lineEnd, raw))
-                // Don't land past a trailing newline.
+                let tLineEnd = target.range.location + target.range.length
+                var p = max(target.range.location, min(tLineEnd, raw))
                 let isLast = targetIdx == lay.lines.count - 1
-                if !isLast && p == lineEnd && target.range.length > 0 {
-                    let lastChar = (text as NSString).character(at: lineEnd - 1)
-                    if lastChar == 0x0A || lastChar == 0x0D { p -= 1 }
+                if !isLast && p == tLineEnd && target.range.length > 0 {
+                    let lastChar = (text as NSString).character(at: tLineEnd - 1)
+                    if lastChar == 0x0A || lastChar == 0x0D {
+                        p -= 1
+                    } else {
+                        newAffinity = .upstream
+                    }
                 }
                 newPos = p
             }
         }
+        if extending {
+            selection.head = newPos
+        } else {
+            selection.anchor = newPos
+            selection.head = newPos
+        }
+        selection.affinity = newAffinity
+        selection.preferredX = currentX
+        endTypingGroup()
+        resetBlink()
+        scrollCaretIntoView()
+        needsDisplay = true
+    }
 
-        if extending { head = newPos } else { anchor = newPos; head = newPos }
-        preferredX = currentX
+    private func moveToVisualLineStart(extending: Bool) {
+        let lay = currentLayout
+        guard !lay.lines.isEmpty else { return }
+        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        setCaret(lay.lines[lineIdx].range.location, extending: extending)
+    }
+
+    private func moveToVisualLineEnd(extending: Bool) {
+        let lay = currentLayout
+        guard !lay.lines.isEmpty else { return }
+        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        let line = lay.lines[lineIdx]
+        let lineEnd = line.range.location + line.range.length
+        let isLast = lineIdx == lay.lines.count - 1
+        var pos = lineEnd
+        var aff: Affinity = .downstream
+        if !isLast && line.range.length > 0 {
+            let lastChar = (text as NSString).character(at: lineEnd - 1)
+            if lastChar == 0x0A || lastChar == 0x0D { pos = lineEnd - 1 } else { aff = .upstream }
+        }
+        setCaret(pos, extending: extending, affinity: aff)
+    }
+
+    private func moveToDocumentStart(extending: Bool) { setCaret(0, extending: extending) }
+    private func moveToDocumentEnd(extending: Bool) { setCaret(textLength, extending: extending) }
+
+    private func movePage(_ delta: Int, extending: Bool) {
+        let visibleHeight = enclosingScrollView?.contentView.bounds.height ?? bounds.height
+        let lay = currentLayout
+        guard !lay.lines.isEmpty else { return }
+        let pageLines = max(1, Int(visibleHeight / max(1, lay.lineHeight)))
+        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        let line = lay.lines[lineIdx]
+        let currentX =
+            selection.preferredX ?? CTLineGetOffsetForStringIndex(line.line, selection.head, nil)
+        let targetIdx = max(0, min(lay.lines.count - 1, lineIdx + delta * pageLines))
+        let target = lay.lines[targetIdx]
+        let raw = CTLineGetStringIndexForPosition(target.line, CGPoint(x: currentX, y: 0))
+        let tLineEnd = target.range.location + target.range.length
+        var pos =
+            (raw == kCFNotFound)
+            ? target.range.location : max(target.range.location, min(tLineEnd, raw))
+        let isLast = targetIdx == lay.lines.count - 1
+        if !isLast && pos == tLineEnd && target.range.length > 0 {
+            let lastChar = (text as NSString).character(at: tLineEnd - 1)
+            if lastChar == 0x0A || lastChar == 0x0D { pos -= 1 }
+        }
+        if extending {
+            selection.head = pos
+        } else {
+            selection.anchor = pos
+            selection.head = pos
+        }
+        selection.affinity = .downstream
+        selection.preferredX = currentX
+        endTypingGroup()
         resetBlink()
         scrollCaretIntoView()
         needsDisplay = true
@@ -371,84 +548,360 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         scrollToVisible(rect.insetBy(dx: -horizontalPadding, dy: -verticalPadding))
     }
 
+    // MARK: - Indent / outdent
+
+    private func indentSelection() {
+        let ns = text as NSString
+        guard hasSelection else {
+            insertText("\t")
+            return
+        }
+        let lineStarts = lineStartsTouched(by: selection.range, in: ns)
+        let oldAnchor = selection.anchor
+        let oldHead = selection.head
+
+        endTypingGroup()
+        undoManager?.beginUndoGrouping()
+        for start in lineStarts.reversed() {
+            replaceCharacters(in: NSRange(location: start, length: 0), with: "\t")
+        }
+        undoManager?.setActionName("Indent")
+        undoManager?.endUndoGrouping()
+
+        func shift(_ p: Int) -> Int {
+            var c = 0
+            for s in lineStarts where s < p { c += 1 }
+            return p + c
+        }
+        selection.anchor = shift(oldAnchor)
+        selection.head = shift(oldHead)
+        selection.affinity = .downstream
+        selection.preferredX = nil
+        needsDisplay = true
+    }
+
+    private func outdentSelection() {
+        let ns = text as NSString
+        let lineStarts: [Int]
+        if hasSelection {
+            lineStarts = lineStartsTouched(by: selection.range, in: ns)
+        } else {
+            lineStarts = lineStartsTouched(by: NSRange(location: selection.head, length: 0), in: ns)
+        }
+        var removals: [(start: Int, len: Int)] = []
+        for start in lineStarts {
+            guard start < ns.length else { continue }
+            let c = ns.character(at: start)
+            var len = 0
+            if c == 0x09 {
+                len = 1
+            } else if c == 0x20 {
+                while len < 4 && start + len < ns.length && ns.character(at: start + len) == 0x20 {
+                    len += 1
+                }
+            }
+            if len > 0 { removals.append((start, len)) }
+        }
+        guard !removals.isEmpty else { return }
+
+        let oldAnchor = selection.anchor
+        let oldHead = selection.head
+
+        endTypingGroup()
+        undoManager?.beginUndoGrouping()
+        for r in removals.reversed() {
+            replaceCharacters(in: NSRange(location: r.start, length: r.len), with: "")
+        }
+        undoManager?.setActionName("Outdent")
+        undoManager?.endUndoGrouping()
+
+        func shift(_ p: Int) -> Int {
+            var s = p
+            for r in removals where r.start < p { s -= min(r.len, p - r.start) }
+            return max(0, s)
+        }
+        selection.anchor = shift(oldAnchor)
+        selection.head = shift(oldHead)
+        selection.affinity = .downstream
+        selection.preferredX = nil
+        needsDisplay = true
+    }
+
+    private func lineStartsTouched(by range: NSRange, in ns: NSString) -> [Int] {
+        let length = ns.length
+        let end = max(range.location, range.location + range.length)
+        var i = range.location
+        while i > 0 {
+            let c = ns.character(at: i - 1)
+            if c == 0x0A || c == 0x0D { break }
+            i -= 1
+        }
+        var starts: [Int] = [i]
+        var p = i
+        while p < length {
+            let c = ns.character(at: p)
+            p += 1
+            if c == 0x0A || c == 0x0D {
+                if p > end { break }
+                if c == 0x0D && p < length && ns.character(at: p) == 0x0A { p += 1 }
+                if p <= length { starts.append(p) }
+            }
+        }
+        return starts
+    }
+
+    // MARK: - Search
+
+    private(set) var searchQuery: String = ""
+    private(set) var searchMatches: [NSRange] = []
+    private(set) var currentMatchIndex: Int?
+    var onSearchUpdate: (() -> Void)?
+
+    func setSearch(query: String) {
+        searchQuery = query
+        recomputeSearchMatches()
+        if let first = searchMatches.firstIndex(where: { $0.location >= caret }) {
+            currentMatchIndex = first
+        } else if !searchMatches.isEmpty {
+            currentMatchIndex = 0
+        } else {
+            currentMatchIndex = nil
+        }
+        if let idx = currentMatchIndex { setSelection(searchMatches[idx]) }
+        onSearchUpdate?()
+        needsDisplay = true
+    }
+
+    func clearSearch() {
+        searchQuery = ""
+        searchMatches = []
+        currentMatchIndex = nil
+        onSearchUpdate?()
+        needsDisplay = true
+    }
+
+    func findNext() { stepMatch(+1) }
+    func findPrevious() { stepMatch(-1) }
+
+    private func stepMatch(_ delta: Int) {
+        guard !searchMatches.isEmpty else { return }
+        if let idx = currentMatchIndex {
+            currentMatchIndex = (idx + delta + searchMatches.count) % searchMatches.count
+        } else {
+            currentMatchIndex = delta > 0 ? 0 : searchMatches.count - 1
+        }
+        if let idx = currentMatchIndex { setSelection(searchMatches[idx]) }
+        onSearchUpdate?()
+    }
+
+    func replaceCurrentMatch(with replacement: String) {
+        guard let idx = currentMatchIndex, idx < searchMatches.count else { return }
+        replaceCharacters(in: searchMatches[idx], with: replacement)
+        recomputeSearchMatches()
+        if let next = searchMatches.firstIndex(where: { $0.location >= caret }) {
+            currentMatchIndex = next
+        } else if !searchMatches.isEmpty {
+            currentMatchIndex = 0
+        } else {
+            currentMatchIndex = nil
+        }
+        if let idx = currentMatchIndex { setSelection(searchMatches[idx]) }
+        onSearchUpdate?()
+    }
+
+    func replaceAllMatches(with replacement: String) {
+        guard !searchMatches.isEmpty else { return }
+        let ranges = searchMatches
+        endTypingGroup()
+        undoManager?.beginUndoGrouping()
+        for r in ranges.reversed() { replaceCharacters(in: r, with: replacement) }
+        undoManager?.setActionName("Replace All")
+        undoManager?.endUndoGrouping()
+        searchMatches = []
+        currentMatchIndex = nil
+        onSearchUpdate?()
+    }
+
+    private func recomputeSearchMatches() {
+        guard !searchQuery.isEmpty else {
+            searchMatches = []
+            currentMatchIndex = nil
+            return
+        }
+        var matches: [NSRange] = []
+        let ns = text as NSString
+        var loc = 0
+        let options: NSString.CompareOptions = [.caseInsensitive]
+        while loc < ns.length {
+            let r = ns.range(
+                of: searchQuery,
+                options: options,
+                range: NSRange(location: loc, length: ns.length - loc)
+            )
+            if r.location == NSNotFound { break }
+            matches.append(r)
+            loc = r.location + max(1, r.length)
+        }
+        searchMatches = matches
+        if let idx = currentMatchIndex, idx >= matches.count {
+            currentMatchIndex = matches.isEmpty ? nil : matches.count - 1
+        }
+    }
+
+    private func invalidateSearchMatches() {
+        if !searchQuery.isEmpty {
+            recomputeSearchMatches()
+            onSearchUpdate?()
+        }
+    }
+
+    // MARK: - Command dispatch
+
+    func execute(_ command: EditorCommand) {
+        switch command {
+        case .moveLeft(let ext): moveHorizontal(-1, extending: ext)
+        case .moveRight(let ext): moveHorizontal(1, extending: ext)
+        case .moveUp(let ext): moveVertical(-1, extending: ext)
+        case .moveDown(let ext): moveVertical(1, extending: ext)
+        case .moveLeftByWord(let ext): moveHorizontalByWord(-1, extending: ext)
+        case .moveRightByWord(let ext): moveHorizontalByWord(1, extending: ext)
+        case .moveToLineStart(let ext): moveToVisualLineStart(extending: ext)
+        case .moveToLineEnd(let ext): moveToVisualLineEnd(extending: ext)
+        case .moveToDocumentStart(let ext): moveToDocumentStart(extending: ext)
+        case .moveToDocumentEnd(let ext): moveToDocumentEnd(extending: ext)
+        case .movePageUp(let ext): movePage(-1, extending: ext)
+        case .movePageDown(let ext): movePage(1, extending: ext)
+        case .insertNewline: insertText("\n")
+        case .insertTab: insertText("\t")
+        case .indentOrInsertTab: if hasSelection { indentSelection() } else { insertText("\t") }
+        case .outdent: outdentSelection()
+        case .deleteBackward: deleteBackward()
+        case .deleteForward: deleteForward()
+        case .deleteBackwardByWord: deleteBackwardByWord()
+        case .deleteForwardByWord: deleteForwardByWord()
+        case .findNext: findNext()
+        case .findPrevious: findPrevious()
+        }
+    }
+
     // MARK: - Keyboard
 
     override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-
-        // Let menu shortcuts (⌘…) fall through to the responder chain.
-        if modifiers.contains(.command) {
-            super.keyDown(with: event)
+        if let cmd = keyBindings.command(for: event) {
+            execute(cmd)
             return
         }
+        if tryInsertPrintable(event) { return }
+        // Unhandled: forward up the chain (⌘S for menu, escape, etc.).
+        super.keyDown(with: event)
+    }
 
-        if let special = event.specialKey {
-            switch special {
-            case .leftArrow:  moveHorizontal(-1, extending: modifiers.contains(.shift)); return
-            case .rightArrow: moveHorizontal( 1, extending: modifiers.contains(.shift)); return
-            case .upArrow:    moveVertical(-1, extending: modifiers.contains(.shift)); return
-            case .downArrow:  moveVertical( 1, extending: modifiers.contains(.shift)); return
-            case .tab, .backTab: insertText("\t"); return
-            case .carriageReturn, .enter: insertText("\n"); return
-            case .delete: deleteForward(); return
-            default: break
-            }
+    private func tryInsertPrintable(_ event: NSEvent) -> Bool {
+        guard let chars = event.characters, let first = chars.unicodeScalars.first else {
+            return false
         }
-
-        guard let chars = event.characters, let first = chars.unicodeScalars.first else { return }
-        switch first.value {
-        case 0x7F: deleteBackward(); return         // Backspace
-        case 0x0A, 0x0D: insertText("\n"); return   // Return / Enter
-        case 0x09: insertText("\t"); return         // Tab
-        case 0x1B: return                            // Escape — ignore for now
-        default: break
-        }
-
-        // Plain printable input. We don't run IME, so this is just whatever
-        // characters the OS produced from the keystroke.
-        if !modifiers.contains(.control) {
-            if chars.unicodeScalars.allSatisfy({ $0.value >= 0x20 }) {
-                insertText(chars)
-            }
-        }
+        let v = first.value
+        let isAllowedControl = (v == 0x0A || v == 0x0D || v == 0x09)
+        let isPrintable = v >= 0x20 && v != 0x7F
+        if !(isAllowedControl || isPrintable) { return false }
+        let mods = event.modifierFlags.intersection([.command, .control])
+        if !mods.isEmpty { return false }
+        insertText(chars)
+        return true
     }
 
     // MARK: - Mouse
 
+    private enum DragGranularity { case character, word, line }
+    private var dragGranularity: DragGranularity = .character
+    private var dragAnchorRange: NSRange = NSRange(location: 0, length: 0)
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        endTypingGroup()
         let pt = convert(event.locationInWindow, from: nil)
-        let idx = charIndex(at: pt)
+        let (idx, aff) = charIndexAndAffinity(at: pt)
+
         if event.modifierFlags.contains(.shift) {
-            setCaret(idx, extending: true)
-        } else {
-            setCaret(idx)
+            setCaret(idx, extending: true, affinity: aff)
+            dragGranularity = .character
+            return
+        }
+
+        switch event.clickCount {
+        case 2:
+            let r = wordRange(in: text as NSString, at: idx)
+            dragGranularity = .word
+            dragAnchorRange = r
+            setSelection(r)
+        case 3:
+            let r = visualLineRange(at: idx)
+            dragGranularity = .line
+            dragAnchorRange = r
+            setSelection(r)
+        default:
+            dragGranularity = .character
+            dragAnchorRange = NSRange(location: idx, length: 0)
+            setCaret(idx, affinity: aff)
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        setCaret(charIndex(at: pt), extending: true)
+        let (idx, aff) = charIndexAndAffinity(at: pt)
+        switch dragGranularity {
+        case .character: setCaret(idx, extending: true, affinity: aff)
+        case .word: extendSelectionToCover(unit: wordRange(in: text as NSString, at: idx))
+        case .line: extendSelectionToCover(unit: visualLineRange(at: idx))
+        }
     }
 
-    private func charIndex(at point: CGPoint) -> Int {
+    private func extendSelectionToCover(unit: NSRange) {
+        let aStart = dragAnchorRange.location
+        let aEnd = dragAnchorRange.location + dragAnchorRange.length
+        let uStart = unit.location
+        let uEnd = unit.location + unit.length
+        if uEnd < aStart {
+            selection.anchor = aEnd
+            selection.head = uStart
+        } else if uStart > aEnd {
+            selection.anchor = aStart
+            selection.head = uEnd
+        } else {
+            selection.anchor = min(aStart, uStart)
+            selection.head = max(aEnd, uEnd)
+        }
+        selection.affinity = .downstream
+        selection.preferredX = nil
+        resetBlink()
+        scrollCaretIntoView()
+        needsDisplay = true
+    }
+
+    private func visualLineRange(at index: Int) -> NSRange {
         let lay = currentLayout
-        guard !lay.lines.isEmpty else { return 0 }
+        guard !lay.lines.isEmpty else { return NSRange(location: 0, length: 0) }
+        let i = lay.lineIndex(forCharIndex: index)
+        return lay.lines[i].range
+    }
+
+    private func charIndexAndAffinity(at point: CGPoint) -> (Int, Affinity) {
+        let lay = currentLayout
+        guard !lay.lines.isEmpty else { return (0, .downstream) }
         let lineIdx = lay.lineIndex(forY: point.y)
         let line = lay.lines[lineIdx]
         let xInLine = point.x - horizontalPadding
         let raw = CTLineGetStringIndexForPosition(line.line, CGPoint(x: xInLine, y: 0))
-        if raw == kCFNotFound {
-            return line.range.location + line.range.length
-        }
+        if raw == kCFNotFound { return (line.range.location + line.range.length, .upstream) }
         let lineEnd = line.range.location + line.range.length
         var p = max(line.range.location, min(lineEnd, raw))
+        var aff: Affinity = .downstream
         let isLast = lineIdx == lay.lines.count - 1
         if !isLast && p == lineEnd && line.range.length > 0 {
             let lastChar = (text as NSString).character(at: lineEnd - 1)
-            if lastChar == 0x0A || lastChar == 0x0D { p -= 1 }
+            if lastChar == 0x0A || lastChar == 0x0D { p -= 1 } else { aff = .upstream }
         }
-        return p
+        return (p, aff)
     }
 
     // MARK: - First responder
@@ -458,58 +911,58 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return super.becomeFirstResponder()
     }
     override func resignFirstResponder() -> Bool {
+        endTypingGroup()
         needsDisplay = true
         return super.resignFirstResponder()
     }
 
-    // MARK: - Loading from disk
+    // MARK: - Loading
 
     func loadText(_ newText: String) {
+        endTypingGroup()
         text = newText
-        anchor = 0
-        head = 0
-        preferredX = nil
+        selection = .zero
         undoManager?.removeAllActions(withTarget: self)
+        searchMatches = []
+        currentMatchIndex = nil
         invalidateLayout()
     }
 
-    // MARK: - Standard edit actions (routed via responder chain)
+    // MARK: - Standard edit actions
 
     @objc func copy(_ sender: Any?) {
         guard hasSelection else { return }
-        let str = (text as NSString).substring(with: selectionRange)
+        let str = (text as NSString).substring(with: selection.range)
         let pb = NSPasteboard.general
         pb.declareTypes([.string], owner: nil)
         pb.setString(str, forType: .string)
     }
-
     @objc func cut(_ sender: Any?) {
         copy(sender)
-        if hasSelection { replaceCharacters(in: selectionRange, with: "") }
+        if hasSelection { replaceCharacters(in: selection.range, with: "") }
     }
-
     @objc func paste(_ sender: Any?) {
         guard let str = NSPasteboard.general.string(forType: .string) else { return }
         insertText(str)
     }
-
     override func selectAll(_ sender: Any?) {
         setSelection(NSRange(location: 0, length: textLength))
     }
-
-    @objc func undo(_ sender: Any?) { undoManager?.undo() }
-    @objc func redo(_ sender: Any?) { undoManager?.redo() }
+    @objc func undo(_ sender: Any?) {
+        endTypingGroup()
+        undoManager?.undo()
+    }
+    @objc func redo(_ sender: Any?) {
+        endTypingGroup()
+        undoManager?.redo()
+    }
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
-        case #selector(copy(_:)), #selector(cut(_:)):
-            return hasSelection
-        case #selector(undo(_:)):
-            return undoManager?.canUndo ?? false
-        case #selector(redo(_:)):
-            return undoManager?.canRedo ?? false
-        default:
-            return true
+        case #selector(copy(_:)), #selector(cut(_:)): return hasSelection
+        case #selector(undo(_:)): return undoManager?.canUndo ?? false
+        case #selector(redo(_:)): return undoManager?.canRedo ?? false
+        default: return true
         }
     }
 }

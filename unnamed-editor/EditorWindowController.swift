@@ -1,15 +1,16 @@
 import AppKit
 
-final class EditorWindowController: NSWindowController, NSWindowDelegate {
+final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBarDelegate {
 
     private let editor = EditorView(frame: NSRect(x: 0, y: 0, width: 720, height: 540))
+    private let scroll = NSScrollView()
+    private let findBar = FindBar()
     private(set) var fileURL: URL?
     private(set) var displayName: String
 
-    /// Has the document been edited since the last save (or since creation)?
-    private(set) var isDirty: Bool = false {
-        didSet { updateWindowTitle() }
-    }
+    private(set) var isDirty: Bool = false { didSet { updateWindowTitle() } }
+
+    private var findBarVisible: Bool = false { didSet { layoutContent() } }
 
     var onClose: (() -> Void)?
 
@@ -42,30 +43,45 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
 
         // Scroll view containing the editor.
-        let scroll = NSScrollView(frame: window.contentView!.bounds)
-        scroll.autoresizingMask = [.width, .height]
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
         scroll.documentView = editor
 
-        // Editor is width-tracking; height comes from layout.
         editor.autoresizingMask = [.width]
         editor.setFrameSize(NSSize(width: scroll.contentSize.width, height: editor.frame.height))
 
+        findBar.isHidden = true
+        findBar.delegate = self
+
+        window.contentView?.addSubview(findBar)
         window.contentView?.addSubview(scroll)
+        layoutContent()
 
         editor.loadText(text)
-        editor.onChange = { [weak self] in
-            self?.isDirty = true
-        }
+        editor.onChange = { [weak self] in self?.isDirty = true }
+        editor.onSearchUpdate = { [weak self] in self?.refreshFindCounts() }
 
         updateWindowTitle()
         window.makeFirstResponder(editor)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: - Layout
+
+    private func layoutContent() {
+        guard let cv = window?.contentView else { return }
+        let W = cv.bounds.width
+        let H = cv.bounds.height
+        let barH = findBarVisible ? findBar.intrinsicContentSize.height : 0
+        findBar.isHidden = !findBarVisible
+        if findBarVisible { findBar.frame = NSRect(x: 0, y: H - barH, width: W, height: barH) }
+        scroll.frame = NSRect(x: 0, y: 0, width: W, height: H - barH)
+    }
+
+    func windowDidResize(_ notification: Notification) { layoutContent() }
 
     // MARK: - Title
 
@@ -78,24 +94,19 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             window.title = isDirty ? "\(displayName) — Edited" : displayName
         }
         window.isDocumentEdited = isDirty
-        if let fileURL = fileURL {
-            window.representedURL = fileURL
-        }
+        if let fileURL = fileURL { window.representedURL = fileURL }
     }
 
     // MARK: - File I/O
 
     @objc func saveDocument(_ sender: Any?) {
-        if let url = fileURL {
-            write(to: url)
-        } else {
-            saveDocumentAs(sender)
-        }
+        if let url = fileURL { write(to: url) } else { saveDocumentAs(sender) }
     }
 
     @objc func saveDocumentAs(_ sender: Any?) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = displayName.hasSuffix(".txt") ? displayName : "\(displayName).txt"
+        panel.nameFieldStringValue =
+            displayName.hasSuffix(".txt") ? displayName : "\(displayName).txt"
         panel.allowedContentTypes = [.plainText]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window!) { [weak self] result in
@@ -111,10 +122,61 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             displayName = url.lastPathComponent
             isDirty = false
             updateWindowTitle()
-        } catch {
-            NSAlert(error: error).runModal()
-        }
+        } catch { NSAlert(error: error).runModal() }
     }
+
+    // MARK: - Find / Replace actions (routed via responder chain)
+
+    @objc func performFindAction(_ sender: Any?) { showFindBar(replace: false) }
+
+    @objc func performReplaceAction(_ sender: Any?) { showFindBar(replace: true) }
+
+    @objc func findNextAction(_ sender: Any?) {
+        if !findBarVisible {
+            showFindBar(replace: false)
+            return
+        }
+        editor.findNext()
+    }
+
+    @objc func findPreviousAction(_ sender: Any?) {
+        if !findBarVisible {
+            showFindBar(replace: false)
+            return
+        }
+        editor.findPrevious()
+    }
+
+    private func showFindBar(replace: Bool) {
+        findBarVisible = true
+        findBar.isReplaceVisible = replace
+        layoutContent()
+        let prefill =
+            editor.hasSelection
+            ? (editor.text as NSString).substring(with: editor.selectionRange) : nil
+        findBar.focusFindField(prefill: prefill)
+    }
+
+    private func hideFindBar() {
+        editor.clearSearch()
+        findBarVisible = false
+        window?.makeFirstResponder(editor)
+    }
+
+    private func refreshFindCounts() {
+        findBar.setCounts(current: editor.currentMatchIndex, total: editor.searchMatches.count)
+    }
+
+    // MARK: - FindBarDelegate
+
+    func findBarQueryChanged(to query: String) { editor.setSearch(query: query) }
+    func findBarNext() { editor.findNext() }
+    func findBarPrevious() { editor.findPrevious() }
+    func findBarReplaceCurrent(with replacement: String) {
+        editor.replaceCurrentMatch(with: replacement)
+    }
+    func findBarReplaceAll(with replacement: String) { editor.replaceAllMatches(with: replacement) }
+    func findBarDidDismiss() { hideFindBar() }
 
     // MARK: - Window delegate
 
@@ -131,14 +193,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         case .alertFirstButtonReturn:
             saveDocument(nil)
             return !isDirty
-        case .alertSecondButtonReturn:
-            return true
-        default:
-            return false
+        case .alertSecondButtonReturn: return true
+        default: return false
         }
     }
 
-    func windowWillClose(_ notification: Notification) {
-        onClose?()
-    }
+    func windowWillClose(_ notification: Notification) { onClose?() }
 }
