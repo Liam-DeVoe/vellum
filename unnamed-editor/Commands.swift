@@ -1,5 +1,3 @@
-import Foundation
-
 /// Every user-invokable editor action. The keymap maps key chords to one of
 /// these; `EditorView.execute(_:)` dispatches. Adding a new action is a matter
 /// of adding a case here, a binding (if it should be keyboard-triggerable),

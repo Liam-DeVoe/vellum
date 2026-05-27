@@ -47,5 +47,14 @@ lint:
     swift-format lint --recursive unnamed-editor
     swiftlint lint
 
+lint-full: lint
+    @set -o pipefail; xcodebuild \
+        -project {{project}} \
+        -scheme  {{scheme}} \
+        -configuration {{config}} \
+        -derivedDataPath {{ddata}} \
+        build > build.log 2>&1
+    swiftlint analyze --compiler-log-path build.log
+
 format:
     swift-format format --in-place --recursive unnamed-editor

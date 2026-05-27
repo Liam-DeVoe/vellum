@@ -814,7 +814,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     private enum DragGranularity { case character, word, line }
     private var dragGranularity: DragGranularity = .character
-    private var dragAnchorRange: NSRange = NSRange(location: 0, length: 0)
+    private var dragAnchorRange = NSRange(location: 0, length: 0)
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)

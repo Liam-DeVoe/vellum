@@ -7,9 +7,7 @@ enum Affinity {
     case downstream  // visually at the start of the next line (default)
 }
 
-private let wordCharSet: CharacterSet = CharacterSet.alphanumerics.union(
-    CharacterSet(charactersIn: "_")
-)
+private let wordCharSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
 
 private func isWordChar(_ c: unichar) -> Bool {
     guard let scalar = Unicode.Scalar(c) else { return false }

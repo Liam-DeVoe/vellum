@@ -8,5 +8,8 @@
   "maximumBlankLines": 1,
   "respectsExistingLineBreaks": false,
   "lineBreakBeforeControlFlowKeywords": false,
-  "lineBreakBeforeEachArgument": true
+  "lineBreakBeforeEachArgument": true,
+  "rules": {
+    "AlwaysUseLowerCamelCase": false
+  }
 }

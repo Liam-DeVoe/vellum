@@ -13,6 +13,7 @@ Development is driven through `just` recipes that wrap `xcodebuild`:
 - `just test` — Run unit + UI tests via `xcodebuild test -destination platform=macOS`.
 - `just clean` — Wipe the local `build/` derived data (does not touch `~/Library/Developer/Xcode/DerivedData`).
 - `just lint` / `just format` — `swift-format` lint / in-place format (requires `brew install swift-format`).
+- `just lint-full` — `just lint` + a full build piped through `swiftlint analyze` (catches analyzer-only rules like `unused_import`).
 - `just xcode` — Open the `.xcodeproj` in Xcode.
 
 Derived data goes to `./build/` (a project-local override; gitignored). The built app lives at `build/Build/Products/Debug/unnamed-editor.app`.
@@ -30,7 +31,9 @@ main.swift
   └── AppDelegate            (app lifecycle, menu bar, document tracking)
         └── EditorWindowController  (window + scroll view + find bar; file I/O)
               ├── EditorView        (the actual text editor — custom NSView)
-              │     └── TextLayout / layoutText()   (Layout.swift, Core Text)
+              │     ├── Selection                   (Selection.swift — anchor/head/affinity/preferredX)
+              │     ├── KeyBindings → EditorCommand (KeyBindings.swift, Commands.swift)
+              │     ├── TextLayout / layoutText()   (Layout.swift, Core Text)
               │     └── wordBoundary / wordRange    (WordBoundary.swift)
               └── FindBar           (find/replace UI strip above the editor)
 ```
@@ -40,12 +43,12 @@ main.swift
 `EditorView` is a custom `NSView` that implements text editing from scratch. It does **not** use `NSTextView`/`NSLayoutManager`/`NSTextStorage`. Key invariants to keep in mind when touching it:
 
 - **Text storage** is a plain `String` (`text`). All offsets are UTF-16 indices into `text as NSString` — surrogate pairs are handled explicitly in `deleteBackward`/`deleteForward`/`moveHorizontal`.
-- **Selection** is represented by `anchor` + `head` (both UTF-16 offsets). `head` is the moving end; `anchor` is the fixed end. `selectionRange` is derived. `hasSelection == (anchor != head)`.
-- **Affinity** (`WordBoundary.swift`) resolves the ambiguity at soft-wrap boundaries where one UTF-16 offset lives at both the end of line N and the start of line N+1. `.upstream` = render at end of previous line; `.downstream` = render at start of next line. Many movement/selection paths must thread affinity through correctly — see `moveVertical`, `moveToVisualLineEnd`, `charIndexAndAffinity`, and `TextLayout.lineIndex(forCharIndex:affinity:)`.
+- **Selection** lives in a single `Selection` value type (`Selection.swift`) bundling `anchor`, `head`, `affinity`, and `preferredX`. `head` is the moving end; `anchor` is the fixed end. `selectionRange == selection.range`; `hasSelection == !selection.isCaret`. All selection mutation goes through this struct so the invariants stay in one place.
+- **Affinity** (`WordBoundary.swift`, also a `Selection` field) resolves the ambiguity at soft-wrap boundaries where one UTF-16 offset lives at both the end of line N and the start of line N+1. `.upstream` = render at end of previous line; `.downstream` = render at start of next line. Many movement/selection paths must thread affinity through correctly — see `moveVertical`, `moveToVisualLineEnd`, `charIndexAndAffinity`, and `TextLayout.lineIndex(forCharIndex:affinity:)`.
 - **Layout cache**: `cachedLayout` is invalidated by width change or text change. `intrinsicContentSize.height` is driven by `currentLayout.totalHeight`; `syncFrameHeight()` keeps the frame consistent so the enclosing `NSScrollView` scrolls correctly. The view is `isFlipped` (y grows downward).
 - **Undo/coalescing**: Single-character printable typing flows through `extendTypingGroup()` which opens an undo group and arms a 0.5s idle timer (`typingGroupIdleTimeout`) to close it. Anything else (delete, paste, caret moves, find/replace, indent) calls `endTypingGroup()` first. `replaceCharacters(in:with:coalescable:)` is the single mutation entry point — it registers the inverse op with the `UndoManager`, restores prior selection on undo, and triggers layout + search re-computation + `onChange`.
 - **Search**: matches are case-insensitive substring (`NSString.range(of:options:)`), recomputed on every text change. `currentMatchIndex` is preserved across edits where possible. Highlights are painted by `draw(_:)` *under* the selection.
-- **Keyboard**: `keyDown` does not delegate to `interpretKeyEvents`/`NSTextInputClient` — it dispatches `event.specialKey` and raw `unicodeScalars` directly. Modifier semantics follow macOS conventions (`⌘←` = visual line start, `⌥←` = previous word, `⌘↑` = document start, etc.). IME / dead-key composition is **not** implemented.
+- **Keyboard**: `keyDown` does not delegate to `interpretKeyEvents`/`NSTextInputClient`. Instead, each `NSEvent` is turned into a `KeyChord` (`KeyBindings.swift`), looked up in the `keyBindings` table to produce an `EditorCommand` (`Commands.swift`), and dispatched through `EditorView.execute(_:)`. Events with no command binding fall back to raw `unicodeScalars` insertion. To add a keyboard-triggerable action: add a case to `EditorCommand`, a binding in `KeyBindings.installDefaults`, and a branch in `execute`. Modifier semantics follow macOS conventions (`⌘←` = visual line start, `⌥←` = previous word, `⌘↑` = document start, etc.). IME / dead-key composition is **not** implemented.
 - **Indent/outdent**: operate on every logical line touched by the selection. `lineStartsTouched` walks the string explicitly (not the layout cache) because indent acts on logical, not visual, lines. Tab on a non-selection just inserts a literal `\t`.
 
 ### TextLayout (`Layout.swift`)
@@ -68,4 +71,4 @@ The app is sandboxed (`unnamed_editor.entitlements`) with `com.apple.security.fi
 - All character offsets are UTF-16 (`NSString.length`), not `String.Index` or Unicode scalars. Be careful at surrogate-pair boundaries.
 - Y coordinates inside the editor are in flipped space (y grows downward).
 - Any mutation to `text` should go through `replaceCharacters(in:with:coalescable:)` so undo, layout invalidation, search re-computation, scroll-to-caret, and `onChange` all happen.
-- Movement methods that change `head` must update `preferredX` (set to a column for vertical moves, `nil` otherwise) and call `endTypingGroup()` to close any open typing-coalesce group.
+- Movement methods that change `selection.head` must update `selection.preferredX` (set to a column for vertical moves, `nil` otherwise) and call `endTypingGroup()` to close any open typing-coalesce group.
