@@ -1,13 +1,13 @@
 //
-//  unnamed_editorUITestsLaunchTests.swift
-//  unnamed-editorUITests
+//  vellumUITestsLaunchTests.swift
+//  vellumUITests
 //
 //  Created by Liam on 5/27/26.
 //
 
 import XCTest
 
-final class unnamed_editorUITestsLaunchTests: XCTestCase {
+final class vellumUITestsLaunchTests: XCTestCase {
 
     override class var runsForEachTargetApplicationUIConfiguration: Bool {
         true

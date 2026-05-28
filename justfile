@@ -1,5 +1,5 @@
-project   := "unnamed-editor.xcodeproj"
-scheme    := "unnamed-editor"
+project   := "vellum.xcodeproj"
+scheme    := "vellum"
 config    := "Debug"
 ddata     := "build"
 app       := ddata / "Build/Products" / config / (scheme + ".app")
@@ -44,7 +44,7 @@ clean:
     rm -rf {{ddata}}
 
 lint:
-    swift-format lint --recursive unnamed-editor
+    swift-format lint --recursive vellum
     swiftlint lint
 
 lint-full: lint
@@ -57,4 +57,4 @@ lint-full: lint
     swiftlint analyze --compiler-log-path build.log
 
 format:
-    swift-format format --in-place --recursive unnamed-editor
+    swift-format format --in-place --recursive vellum

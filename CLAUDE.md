@@ -16,9 +16,9 @@ Development is driven through `just` recipes that wrap `xcodebuild`:
 - `just lint-full` — `just lint` + a full build piped through `swiftlint analyze` (catches analyzer-only rules like `unused_import`).
 - `just xcode` — Open the `.xcodeproj` in Xcode.
 
-Derived data goes to `./build/` (a project-local override; gitignored). The built app lives at `build/Build/Products/Debug/unnamed-editor.app`.
+Derived data goes to `./build/` (a project-local override; gitignored). The built app lives at `build/Build/Products/Debug/vellum.app`.
 
-Running a single test: `xcodebuild test -project unnamed-editor.xcodeproj -scheme unnamed-editor -destination 'platform=macOS' -only-testing:unnamed-editorTests/unnamed_editorTests/<methodName>` (replace the suite/method as needed; same `-only-testing:` flag works for UI tests with `unnamed-editorUITests/...`).
+Running a single test: `xcodebuild test -project vellum.xcodeproj -scheme vellum -destination 'platform=macOS' -only-testing:vellumTests/vellumTests/<methodName>` (replace the suite/method as needed; same `-only-testing:` flag works for UI tests with `vellumUITests/...`).
 
 ## Architecture
 
@@ -64,7 +64,7 @@ Each window owns one `EditorView` inside an `NSScrollView`, plus a `FindBar` pin
 
 ### Sandbox
 
-The app is sandboxed (`unnamed_editor.entitlements`) with `com.apple.security.files.user-selected.read-write` — file access is granted only through `NSOpenPanel`/`NSSavePanel`, so don't add code paths that read/write arbitrary paths without going through those panels.
+The app is sandboxed (`vellum.entitlements`) with `com.apple.security.files.user-selected.read-write` — file access is granted only through `NSOpenPanel`/`NSSavePanel`, so don't add code paths that read/write arbitrary paths without going through those panels.
 
 ## Conventions
 

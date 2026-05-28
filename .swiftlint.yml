@@ -1,5 +1,5 @@
 included:
-  - unnamed-editor
+  - vellum
 
 excluded:
   - build

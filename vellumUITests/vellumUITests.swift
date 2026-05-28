@@ -1,13 +1,13 @@
 //
-//  unnamed_editorUITests.swift
-//  unnamed-editorUITests
+//  vellumUITests.swift
+//  vellumUITests
 //
 //  Created by Liam on 5/27/26.
 //
 
 import XCTest
 
-final class unnamed_editorUITests: XCTestCase {
+final class vellumUITests: XCTestCase {
 
     override func setUpWithError() throws {
         // Put setup code here. This method is called before the invocation of each test method in the class.
