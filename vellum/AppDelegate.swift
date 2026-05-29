@@ -126,13 +126,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(
-            withTitle: "About Editor",
+            withTitle: "About Vellum",
             action: #selector(NSApp.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
         appMenu.addItem(.separator())
         appMenu.addItem(
-            withTitle: "Hide Editor",
+            withTitle: "Hide Vellum",
             action: #selector(NSApp.hide(_:)),
             keyEquivalent: "h"
         )
@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         appMenu.addItem(.separator())
         appMenu.addItem(
-            withTitle: "Quit Editor",
+            withTitle: "Quit Vellum",
             action: #selector(NSApp.terminate(_:)),
             keyEquivalent: "q"
         )
