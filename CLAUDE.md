@@ -10,10 +10,8 @@ vellum is, at heart, a **fork of macOS TextEdit** — built because TextEdit in 
 
 Development is driven through `just` recipes that wrap `xcodebuild`:
 
-- `just build` — Debug build with filtered output (errors/warnings only).
-- `just build-verbose` — Full unfiltered `xcodebuild` log; use when the build itself misbehaves.
+- `just build` — Debug build with output filtered to errors/warnings only. `just build --config release` builds Release (case-insensitive); `just build --verbose` shows the full unfiltered `xcodebuild` log (use when the build itself misbehaves). Flags combine in any order.
 - `just run` — Build + open the resulting `.app`.
-- `just build-release` — Release build.
 - `just test` — Run unit + UI tests via `xcodebuild test -destination platform=macOS`.
 - `just clean` — Wipe the local `build/` derived data (does not touch `~/Library/Developer/Xcode/DerivedData`).
 - `just lint` — `swift-format lint --recursive vellum` **and** `swiftlint lint` (requires `brew install swift-format swiftlint`). `just format` runs `swift-format` in-place.

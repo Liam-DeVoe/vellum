@@ -1,44 +1,35 @@
+set shell := ["bash", "-cu"]
+
 project   := "vellum.xcodeproj"
 scheme    := "vellum"
 config    := "Debug"
 ddata     := "build"
 app       := ddata / "Build/Products" / config / (scheme + ".app")
 
-build:
-    @set -o pipefail; xcodebuild \
-        -project {{project}} \
-        -scheme  {{scheme}} \
-        -configuration {{config}} \
-        -derivedDataPath {{ddata}} \
-        build 2>&1 \
-        | grep -E "(error|warning):|BUILD (SUCCEEDED|FAILED)" \
-        || echo "✓ build succeeded (no errors or warnings)"
+xcb       := "xcodebuild -project " + project + " -scheme " + scheme + " -derivedDataPath " + ddata
 
-build-release:
-    xcodebuild \
-        -project {{project}} \
-        -scheme  {{scheme}} \
-        -configuration Release \
-        -derivedDataPath {{ddata}} \
-        build
-
-build-verbose:
-    xcodebuild \
-        -project {{project}} \
-        -scheme  {{scheme}} \
-        -configuration {{config}} \
-        -derivedDataPath {{ddata}} \
-        build
+build *args:
+    @cfg="{{config}}"; verbose=""; want_cfg=""; \
+    for a in {{args}}; do \
+        if [ -n "$want_cfg" ]; then cfg="$a"; want_cfg=""; continue; fi; \
+        case "$a" in \
+            --verbose) verbose=1 ;; \
+            --config) want_cfg=1 ;; \
+            *) cfg="$a" ;; \
+        esac; \
+    done; \
+    case "$cfg" in debug) cfg=Debug ;; release) cfg=Release ;; esac; \
+    if [ -n "$verbose" ]; then \
+        {{xcb}} -configuration "$cfg" build; \
+    else \
+        {{xcb}} -configuration "$cfg" build 2>&1 | grep -E "(error|warning):"; exit ${PIPESTATUS[0]}; \
+    fi
 
 run: build
     open "{{app}}"
 
 test:
-    xcodebuild test \
-        -project {{project}} \
-        -scheme  {{scheme}} \
-        -destination "platform=macOS" \
-        -derivedDataPath {{ddata}}
+    {{xcb}} -destination "platform=macOS" test
 
 clean:
     rm -rf {{ddata}}
@@ -48,12 +39,7 @@ lint:
     swiftlint lint
 
 lint-full: lint
-    @set -o pipefail; xcodebuild \
-        -project {{project}} \
-        -scheme  {{scheme}} \
-        -configuration {{config}} \
-        -derivedDataPath {{ddata}} \
-        build > build.log 2>&1
+    @{{xcb}} -configuration {{config}} build > build.log 2>&1
     swiftlint analyze --compiler-log-path build.log
 
 format:

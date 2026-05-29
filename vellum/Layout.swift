@@ -73,9 +73,7 @@ func layoutText(
     paragraph.tabStops = []
     paragraph.defaultTabInterval = CGFloat(max(1, tabWidthInSpaces)) * spaceWidth
     let attrs: [NSAttributedString.Key: Any] = [
-        .font: font,
-        .foregroundColor: NSColor.textColor,
-        .paragraphStyle: paragraph,
+        .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph,
     ]
     let attributed = NSAttributedString(string: text, attributes: attrs)
     let ns = text as NSString

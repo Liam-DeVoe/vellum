@@ -8,15 +8,13 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private(set) var text: String = ""
     private var selection: Selection = .zero
 
-    var font: NSFont = NSFont(name: "Monaco", size: 14) ?? .monospacedSystemFont(ofSize: 14, weight: .regular) {
-        didSet { invalidateLayout() }
-    }
+    var font: NSFont =
+        NSFont(name: "Monaco", size: 14) ?? .monospacedSystemFont(ofSize: 14, weight: .regular)
+    { didSet { invalidateLayout() } }
 
     /// Visual width of a `\t`, measured in space-character advances. A tab
     /// renders to the next multiple of this width (elastic tab stops).
-    var tabWidthInSpaces: Int = 4 {
-        didSet { invalidateLayout() }
-    }
+    var tabWidthInSpaces: Int = 4 { didSet { invalidateLayout() } }
 
     /// Map from key chords to editor commands. Mutable so callers can rebind.
     var keyBindings = KeyBindings()
@@ -165,9 +163,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// caret is fully visible immediately after motion / typing / focus change.
     private func updateCaret() {
         let visible =
-            !hasSelection
-            && window?.isKeyWindow == true
-            && window?.firstResponder === self
+            !hasSelection && window?.isKeyWindow == true && window?.firstResponder === self
         guard visible, let rect = caretRect else {
             caretLayer.isHidden = true
             caretLayer.removeAnimation(forKey: Self.caretAnimationKey)
@@ -186,10 +182,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         anim.values = [1.0, 1.0, 0.0, 0.0, 1.0]
         anim.keyTimes = [0.0, 0.45, 0.55, 0.95, 1.0]
         anim.timingFunctions = [
-            CAMediaTimingFunction(name: .linear),
-            CAMediaTimingFunction(name: .easeInEaseOut),
-            CAMediaTimingFunction(name: .linear),
-            CAMediaTimingFunction(name: .easeInEaseOut),
+            CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeInEaseOut),
+            CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeInEaseOut),
         ]
         anim.duration = Self.caretFadeDuration
         anim.repeatCount = .infinity
