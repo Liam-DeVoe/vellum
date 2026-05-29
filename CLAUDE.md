@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Project goal
+
+vellum is, at heart, a **fork of macOS TextEdit** — built because TextEdit in plaintext mode is great but a few of its behaviors needed more control. The guiding principle: **default to TextEdit semantics wherever behavior isn't otherwise specified.** When implementing or changing anything user-facing (caret movement, selection, word boundaries, keybindings, find/replace, file handling, defaults), and there's no explicit decision recorded here or in the task, match what TextEdit does.
+
 ## Commands
 
 Development is driven through `just` recipes that wrap `xcodebuild`:
@@ -12,13 +16,15 @@ Development is driven through `just` recipes that wrap `xcodebuild`:
 - `just build-release` — Release build.
 - `just test` — Run unit + UI tests via `xcodebuild test -destination platform=macOS`.
 - `just clean` — Wipe the local `build/` derived data (does not touch `~/Library/Developer/Xcode/DerivedData`).
-- `just lint` / `just format` — `swift-format` lint / in-place format (requires `brew install swift-format`).
+- `just lint` — `swift-format lint --recursive vellum` **and** `swiftlint lint` (requires `brew install swift-format swiftlint`). `just format` runs `swift-format` in-place.
 - `just lint-full` — `just lint` + a full build piped through `swiftlint analyze` (catches analyzer-only rules like `unused_import`).
 - `just xcode` — Open the `.xcodeproj` in Xcode.
 
 Derived data goes to `./build/` (a project-local override; gitignored). The built app lives at `build/Build/Products/Debug/vellum.app`.
 
 Running a single test: `xcodebuild test -project vellum.xcodeproj -scheme vellum -destination 'platform=macOS' -only-testing:vellumTests/vellumTests/<methodName>` (replace the suite/method as needed; same `-only-testing:` flag works for UI tests with `vellumUITests/...`).
+
+**Two test frameworks are in play.** The unit target `vellumTests` uses **Swift Testing** (`import Testing`, `@Test func`, `#expect(...)`); the UI target `vellumUITests` uses **XCTest** (`XCTestCase`, `XCUIApplication`). Match the framework of the target you're adding to. Both targets currently contain only stub/example tests — there is no meaningful coverage yet, so don't assume existing tests guard a change.
 
 ## Architecture
 

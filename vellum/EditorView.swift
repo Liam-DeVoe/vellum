@@ -12,6 +12,12 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         didSet { invalidateLayout() }
     }
 
+    /// Visual width of a `\t`, measured in space-character advances. A tab
+    /// renders to the next multiple of this width (elastic tab stops).
+    var tabWidthInSpaces: Int = 4 {
+        didSet { invalidateLayout() }
+    }
+
     /// Map from key chords to editor commands. Mutable so callers can rebind.
     var keyBindings = KeyBindings()
 
@@ -33,7 +39,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             font: font,
             width: width,
             topInset: verticalPadding,
-            bottomInset: verticalPadding
+            bottomInset: verticalPadding,
+            tabWidthInSpaces: tabWidthInSpaces
         )
         cachedLayout = l
         cachedLayoutWidth = width

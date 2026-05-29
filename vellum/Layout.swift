@@ -61,9 +61,22 @@ func layoutText(
     font: NSFont,
     width: CGFloat,
     topInset: CGFloat,
-    bottomInset: CGFloat
+    bottomInset: CGFloat,
+    tabWidthInSpaces: Int = 4
 ) -> TextLayout {
-    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.textColor]
+    // Core Text's default tab stops sit at 28pt — ~3.33 character widths in a
+    // 14pt monospace font, which is neither a whole number of characters nor
+    // what most editors do. Replace them with a single repeating tab interval
+    // sized to `tabWidthInSpaces` space advances so a tab is exactly N columns.
+    let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.tabStops = []
+    paragraph.defaultTabInterval = CGFloat(max(1, tabWidthInSpaces)) * spaceWidth
+    let attrs: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: NSColor.textColor,
+        .paragraphStyle: paragraph,
+    ]
     let attributed = NSAttributedString(string: text, attributes: attrs)
     let ns = text as NSString
     let length = ns.length
