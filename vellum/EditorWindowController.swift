@@ -103,15 +103,27 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         if let url = fileURL { write(to: url) } else { saveDocumentAs(sender) }
     }
 
-    @objc func saveDocumentAs(_ sender: Any?) {
+    @objc func saveDocumentAs(_ sender: Any?) { runSavePanel(then: nil) }
+
+    /// Presents the Save panel as a sheet. `completion` reports whether a file was
+    /// successfully written (false if the user cancelled or the write failed).
+    private func runSavePanel(then completion: ((Bool) -> Void)? = nil) {
+        guard let window = window else {
+            completion?(false)
+            return
+        }
         let panel = NSSavePanel()
         panel.nameFieldStringValue =
             displayName.hasSuffix(".txt") ? displayName : "\(displayName).txt"
         panel.allowedContentTypes = [.plainText]
         panel.canCreateDirectories = true
-        panel.beginSheetModal(for: window!) { [weak self] result in
-            guard result == .OK, let url = panel.url else { return }
-            self?.write(to: url)
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self = self, result == .OK, let url = panel.url else {
+                completion?(false)
+                return
+            }
+            self.write(to: url)
+            completion?(!self.isDirty)
         }
     }
 
@@ -182,19 +194,87 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard isDirty else { return true }
+        // The sheet resolves asynchronously and closes the window itself on
+        // save/discard, so deny the synchronous close here.
+        reviewUnsavedChanges { [weak self] proceed in if proceed { self?.window?.close() } }
+        return false
+    }
+
+    /// Presents the appropriate unsaved-changes prompt and reports whether the
+    /// caller may proceed (the document was saved or discarded) or must abort (the
+    /// user cancelled). Resolves immediately with `true` when there's nothing to
+    /// save. The window is left untouched — the caller decides whether to close it.
+    func reviewUnsavedChanges(_ completion: @escaping (Bool) -> Void) {
+        guard isDirty else {
+            completion(true)
+            return
+        }
+        if fileURL == nil {
+            presentKeepDraftSheet(completion)
+        } else {
+            presentSaveChangesSheet(completion)
+        }
+    }
+
+    /// New, never-saved document — matches TextEdit's draft prompt: the only way to
+    /// discard the document is an explicit, irreversible Delete.
+    private func presentKeepDraftSheet(_ completion: @escaping (Bool) -> Void) {
+        guard let window = window else {
+            completion(true)
+            return
+        }
         let alert = NSAlert()
-        alert.messageText = "Do you want to save the changes to \"\(displayName)\"?"
-        alert.informativeText = "Your changes will be lost if you don't save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Don't Save")
-        alert.addButton(withTitle: "Cancel")
-        let response = alert.runModal()
-        switch response {
-        case .alertFirstButtonReturn:
-            saveDocument(nil)
-            return !isDirty
-        case .alertSecondButtonReturn: return true
-        default: return false
+        alert.messageText = "Do you want to keep this new document “\(displayName)”?"
+        alert.informativeText =
+            "You can choose to save your changes, or delete this document "
+            + "immediately. You can’t undo this action."
+        alert.addButton(withTitle: "Save")  // rightmost, default
+        alert.addButton(withTitle: "Cancel")  // middle
+        let delete = alert.addButton(withTitle: "Delete")  // far left
+        if #available(macOS 11.0, *) { delete.hasDestructiveAction = true }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self = self else {
+                completion(false)
+                return
+            }
+            switch response {
+            case .alertFirstButtonReturn:  // Save
+                // Hop to the next run-loop turn so the alert sheet is fully torn
+                // down before the Save panel sheet is presented on the same window.
+                DispatchQueue.main.async { self.runSavePanel { saved in completion(saved) } }
+            case .alertThirdButtonReturn:  // Delete
+                completion(true)
+            default: completion(false)  // Cancel
+            }
+        }
+    }
+
+    /// Existing on-disk file with unsaved edits — the standard save prompt.
+    private func presentSaveChangesSheet(_ completion: @escaping (Bool) -> Void) {
+        guard let window = window, let url = fileURL else {
+            completion(true)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Do you want to save the changes to “\(displayName)”?"
+        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save")  // rightmost, default
+        alert.addButton(withTitle: "Cancel")  // middle
+        let dontSave = alert.addButton(withTitle: "Don’t Save")  // far left
+        if #available(macOS 11.0, *) { dontSave.hasDestructiveAction = true }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self = self else {
+                completion(false)
+                return
+            }
+            switch response {
+            case .alertFirstButtonReturn:  // Save
+                self.write(to: url)
+                completion(!self.isDirty)
+            case .alertThirdButtonReturn:  // Don't Save
+                completion(true)
+            default: completion(false)  // Cancel
+            }
         }
     }
 

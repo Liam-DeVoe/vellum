@@ -265,13 +265,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             let x1 = CTLineGetOffsetForStringIndex(line.line, segStart, nil)
             var x2 = CTLineGetOffsetForStringIndex(line.line, segEnd, nil)
             if end > lineEnd {
-                let lineWidth = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
-                x2 = max(x2, lineWidth) + font.pointSize * 0.4
+                // The selection continues past this line, so its trailing line break is
+                // included. Match TextEdit and fill to the right edge of the text container
+                // rather than hugging the text.
+                x2 = max(x2, bounds.width - 2 * horizontalPadding)
             }
             if x2 <= x1 { continue }
-            rects.append(
-                CGRect(x: horizontalPadding + x1, y: line.topY, width: x2 - x1, height: line.height)
-            )
+            // Snap to the backing pixel grid so vertically adjacent rects share an exact
+            // edge. Otherwise fractional line heights leave anti-aliased seams (faint white
+            // strips) between lines of a multi-line selection.
+            let rect = CGRect(
+                x: horizontalPadding + x1, y: line.topY, width: x2 - x1, height: line.height)
+            rects.append(backingAlignedRect(rect, options: .alignAllEdgesNearest))
         }
         return rects
     }

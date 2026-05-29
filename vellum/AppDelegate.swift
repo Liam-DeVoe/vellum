@@ -15,6 +15,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let dirty = controllers.filter { $0.isDirty }
+        guard !dirty.isEmpty else { return .terminateNow }
+
+        // A single unsaved document goes straight to its own save prompt.
+        if dirty.count == 1 {
+            reviewForTermination(dirty)
+            return .terminateLater
+        }
+
+        // Multiple unsaved documents — TextEdit shows a summary prompt first.
+        let alert = NSAlert()
+        alert.messageText =
+            "You have \(dirty.count) documents with unsaved changes. "
+            + "Do you want to review these changes before quitting?"
+        alert.informativeText = "If you don’t review your documents, all your changes will be lost."
+        alert.addButton(withTitle: "Review Changes…")  // rightmost, default
+        alert.addButton(withTitle: "Cancel")  // middle
+        let discard = alert.addButton(withTitle: "Discard Changes")  // far left
+        if #available(macOS 11.0, *) { discard.hasDestructiveAction = true }
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:  // Review Changes…
+            reviewForTermination(dirty)
+            return .terminateLater
+        case .alertThirdButtonReturn:  // Discard Changes
+            return .terminateNow
+        default:  // Cancel
+            return .terminateCancel
+        }
+    }
+
+    /// Walks the unsaved documents one at a time, bringing each to the front and
+    /// presenting its save prompt. Replies to the deferred termination once the
+    /// queue drains (`true`) or the user cancels any prompt (`false`).
+    private func reviewForTermination(_ remaining: [EditorWindowController]) {
+        guard let wc = remaining.first else {
+            NSApp.reply(toApplicationShouldTerminate: true)
+            return
+        }
+        wc.showWindow(nil)
+        wc.reviewUnsavedChanges { proceed in
+            guard proceed else {
+                NSApp.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            wc.window?.close()
+            self.reviewForTermination(Array(remaining.dropFirst()))
+        }
+    }
+
     /// Dock-click / reopen: if no windows are visible, make a new untitled one.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
         -> Bool
