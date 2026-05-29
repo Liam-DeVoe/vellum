@@ -88,12 +88,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
     private func updateWindowTitle() {
         guard let window = window else { return }
         window.title = displayName
-        if #available(macOS 11.0, *) {
-            window.subtitle = isDirty ? "Edited" : ""
-        } else {
-            window.title = isDirty ? "\(displayName) — Edited" : displayName
-        }
-        window.isDocumentEdited = isDirty
+        // Match TextEdit: surface unsaved changes as a gray "Edited" marker in the
+        // title bar via the standard subtitle API (auto-colored, dark-mode aware),
+        // and never light up the close-button dot. The dot is driven by
+        // `isDocumentEdited`, which we keep false; our own `isDirty` flag drives the
+        // close/quit confirmation prompts.
+        window.subtitle = isDirty ? "Edited" : ""
+        window.isDocumentEdited = false
         if let fileURL = fileURL { window.representedURL = fileURL }
     }
 
@@ -216,35 +217,27 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         }
     }
 
-    /// New, never-saved document — matches TextEdit's draft prompt: the only way to
-    /// discard the document is an explicit, irreversible Delete.
+    func debugPresentKeepPanel() { presentKeepDraftSheet { _ in } }
+
+    /// New, never-saved document — TextEdit's "keep this new document" panel, rebuilt
+    /// in `KeepDraftPanel`. Save → write (with chosen name/location/tags) then proceed;
+    /// Delete → discard then proceed; Cancel → keep editing.
     private func presentKeepDraftSheet(_ completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(true)
             return
         }
-        let alert = NSAlert()
-        alert.messageText = "Do you want to keep this new document “\(displayName)”?"
-        alert.informativeText =
-            "You can choose to save your changes, or delete this document "
-            + "immediately. You can’t undo this action."
-        alert.addButton(withTitle: "Save")  // rightmost, default
-        alert.addButton(withTitle: "Cancel")  // middle
-        let delete = alert.addButton(withTitle: "Delete")  // far left
-        if #available(macOS 11.0, *) { delete.hasDestructiveAction = true }
-        alert.beginSheetModal(for: window) { [weak self] response in
+        KeepDraftPanel.present(for: window, suggestedName: displayName) { [weak self] outcome in
             guard let self = self else {
                 completion(false)
                 return
             }
-            switch response {
-            case .alertFirstButtonReturn:  // Save
-                // Hop to the next run-loop turn so the alert sheet is fully torn
-                // down before the Save panel sheet is presented on the same window.
-                DispatchQueue.main.async { self.runSavePanel { saved in completion(saved) } }
-            case .alertThirdButtonReturn:  // Delete
-                completion(true)
-            default: completion(false)  // Cancel
+            switch outcome {
+            case .save(let url):
+                self.write(to: url)
+                completion(!self.isDirty)
+            case .delete: completion(true)
+            case .cancel: completion(false)
             }
         }
     }

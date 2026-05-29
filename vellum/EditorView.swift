@@ -275,7 +275,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             // edge. Otherwise fractional line heights leave anti-aliased seams (faint white
             // strips) between lines of a multi-line selection.
             let rect = CGRect(
-                x: horizontalPadding + x1, y: line.topY, width: x2 - x1, height: line.height)
+                x: horizontalPadding + x1,
+                y: line.topY,
+                width: x2 - x1,
+                height: line.height
+            )
             rects.append(backingAlignedRect(rect, options: .alignAllEdgesNearest))
         }
         return rects

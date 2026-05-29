@@ -9,6 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
         newDocument(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if ProcessInfo.processInfo.environment["VELLUM_KEEP_PANEL"] != nil {
+            DispatchQueue.main.async { [weak self] in self?.controllers.first?.debugPresentKeepPanel() }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
