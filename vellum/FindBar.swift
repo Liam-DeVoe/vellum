@@ -10,13 +10,14 @@ protocol FindBarDelegate: AnyObject {
 }
 
 /// Horizontal bar shown above the editor. Holds the find field (always) and an
-/// optional replace row below it.
-final class FindBar: NSView, NSSearchFieldDelegate {
+/// optional replace row below it. Rendered on a vibrant header material with a
+/// hairline separator, matching the modern macOS find-bar look.
+final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
 
     weak var delegate: FindBarDelegate?
 
     let findField = NSSearchField()
-    let replaceField = NSTextField()
+    let replaceField = NSSearchField()
     private let prevButton = NSButton()
     private let nextButton = NSButton()
     private let countLabel = NSTextField(labelWithString: "")
@@ -24,6 +25,7 @@ final class FindBar: NSView, NSSearchFieldDelegate {
     private let replaceButton = NSButton()
     private let replaceAllButton = NSButton()
     private let doneButton = NSButton()
+    private let separator = NSBox()
 
     var isReplaceVisible: Bool = false {
         didSet {
@@ -36,12 +38,13 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         }
     }
 
-    private let rowHeight: CGFloat = 28
+    private let rowHeight: CGFloat = 32
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        material = .headerView
+        blendingMode = .withinWindow
+        state = .followsWindowActiveState
         setupSubviews()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -52,29 +55,42 @@ final class FindBar: NSView, NSSearchFieldDelegate {
 
     // MARK: - Setup
 
+    /// Configures a borderless symbol button (the prev/next chevrons).
+    private func styleSymbolButton(
+        _ button: NSButton, symbol: String, description: String, action: Selector
+    ) {
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        button.isBordered = false
+        button.bezelStyle = .accessoryBar
+        button.imagePosition = .imageOnly
+        button.contentTintColor = .secondaryLabelColor
+        button.target = self
+        button.action = action
+    }
+
+    /// Configures a text button with the subtle rounded accessory-bar bezel.
+    private func styleTextButton(_ button: NSButton, title: String) {
+        button.title = title
+        button.bezelStyle = .accessoryBar
+        button.controlSize = .small
+        button.target = self
+    }
+
     private func setupSubviews() {
         findField.placeholderString = "Find"
         findField.delegate = self
         findField.sendsSearchStringImmediately = true
         findField.sendsWholeSearchString = false
+        findField.controlSize = .regular
         addSubview(findField)
 
-        prevButton.image = NSImage(
-            systemSymbolName: "chevron.up",
-            accessibilityDescription: "Previous"
-        )
-        prevButton.bezelStyle = .smallSquare
-        prevButton.target = self
-        prevButton.action = #selector(prevTapped)
+        styleSymbolButton(
+            prevButton, symbol: "chevron.up", description: "Previous",
+            action: #selector(prevTapped))
+        styleSymbolButton(
+            nextButton, symbol: "chevron.down", description: "Next", action: #selector(nextTapped))
         addSubview(prevButton)
-
-        nextButton.image = NSImage(
-            systemSymbolName: "chevron.down",
-            accessibilityDescription: "Next"
-        )
-        nextButton.bezelStyle = .smallSquare
-        nextButton.target = self
-        nextButton.action = #selector(nextTapped)
         addSubview(nextButton)
 
         countLabel.alignment = .right
@@ -82,16 +98,12 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         countLabel.textColor = .secondaryLabelColor
         addSubview(countLabel)
 
-        toggleReplaceButton.title = "Replace"
+        styleTextButton(toggleReplaceButton, title: "Replace")
         toggleReplaceButton.setButtonType(.pushOnPushOff)
-        toggleReplaceButton.bezelStyle = .smallSquare
-        toggleReplaceButton.target = self
         toggleReplaceButton.action = #selector(toggleReplaceTapped)
         addSubview(toggleReplaceButton)
 
-        doneButton.title = "Done"
-        doneButton.bezelStyle = .smallSquare
-        doneButton.target = self
+        styleTextButton(doneButton, title: "Done")
         doneButton.action = #selector(doneTapped)
         doneButton.keyEquivalent = "\u{1B}"  // Escape
         addSubview(doneButton)
@@ -99,21 +111,23 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         replaceField.placeholderString = "Replace with"
         replaceField.delegate = self
         replaceField.isHidden = true
+        // The replace field is a plain text field dressed as a search field so it
+        // visually matches `findField`; hide the magnifier to avoid implying search.
+        (replaceField.cell as? NSSearchFieldCell)?.searchButtonCell = nil
         addSubview(replaceField)
 
-        replaceButton.title = "Replace"
-        replaceButton.bezelStyle = .smallSquare
-        replaceButton.target = self
+        styleTextButton(replaceButton, title: "Replace")
         replaceButton.action = #selector(replaceTapped)
         replaceButton.isHidden = true
         addSubview(replaceButton)
 
-        replaceAllButton.title = "Replace All"
-        replaceAllButton.bezelStyle = .smallSquare
-        replaceAllButton.target = self
+        styleTextButton(replaceAllButton, title: "Replace All")
         replaceAllButton.action = #selector(replaceAllTapped)
         replaceAllButton.isHidden = true
         addSubview(replaceAllButton)
+
+        separator.boxType = .separator
+        addSubview(separator)
     }
 
     // MARK: - Layout
@@ -122,54 +136,59 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let pad: CGFloat = 8
-        let buttonW: CGFloat = 26
+        let pad: CGFloat = 10
+        let buttonW: CGFloat = 24
         let countW: CGFloat = 80
-        let replaceToggleW: CGFloat = 80
-        let doneW: CGFloat = 60
-        let fieldH: CGFloat = rowHeight - 6
-        let topY = h - rowHeight + 3  // bottom edge of subviews in find row
+        let replaceToggleW: CGFloat = 78
+        let doneW: CGFloat = 58
+        let fieldH: CGFloat = 22
+        // Vertically center the controls within the (top) find row.
+        let rowMidY = h - rowHeight / 2
+        let fieldY = rowMidY - fieldH / 2
+
+        separator.frame = NSRect(x: 0, y: 0, width: w, height: 1)
 
         // Find row, laid out right-to-left.
         var x = w - pad
-        doneButton.frame = NSRect(x: x - doneW, y: topY, width: doneW, height: fieldH)
+        doneButton.frame = NSRect(x: x - doneW, y: fieldY, width: doneW, height: fieldH)
         x -= doneW + pad
         toggleReplaceButton.frame = NSRect(
             x: x - replaceToggleW,
-            y: topY,
+            y: fieldY,
             width: replaceToggleW,
             height: fieldH
         )
         x -= replaceToggleW + pad
-        countLabel.frame = NSRect(x: x - countW, y: topY + 5, width: countW, height: fieldH - 10)
+        countLabel.frame = NSRect(x: x - countW, y: fieldY, width: countW, height: fieldH)
         x -= countW + pad
-        nextButton.frame = NSRect(x: x - buttonW, y: topY, width: buttonW, height: fieldH)
+        nextButton.frame = NSRect(x: x - buttonW, y: fieldY, width: buttonW, height: fieldH)
         x -= buttonW
-        prevButton.frame = NSRect(x: x - buttonW, y: topY, width: buttonW, height: fieldH)
+        prevButton.frame = NSRect(x: x - buttonW, y: fieldY, width: buttonW, height: fieldH)
         x -= buttonW + pad
-        findField.frame = NSRect(x: pad, y: topY, width: x - pad, height: fieldH)
+        findField.frame = NSRect(x: pad, y: fieldY, width: x - pad, height: fieldH)
 
         // Replace row (below find).
         if isReplaceVisible {
-            let bottomY: CGFloat = 3
+            let replaceMidY = h - rowHeight - rowHeight / 2
+            let replaceY = replaceMidY - fieldH / 2
             var rx = w - pad
-            let replaceAllW: CGFloat = 100
-            let replaceW: CGFloat = 80
+            let replaceAllW: CGFloat = 96
+            let replaceW: CGFloat = 78
             replaceAllButton.frame = NSRect(
                 x: rx - replaceAllW,
-                y: bottomY,
+                y: replaceY,
                 width: replaceAllW,
                 height: fieldH
             )
             rx -= replaceAllW + pad
             replaceButton.frame = NSRect(
                 x: rx - replaceW,
-                y: bottomY,
+                y: replaceY,
                 width: replaceW,
                 height: fieldH
             )
             rx -= replaceW + pad
-            replaceField.frame = NSRect(x: pad, y: bottomY, width: rx - pad, height: fieldH)
+            replaceField.frame = NSRect(x: pad, y: replaceY, width: rx - pad, height: fieldH)
         }
     }
 

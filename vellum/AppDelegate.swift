@@ -113,7 +113,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self, let wc = wc else { return }
             self.controllers.removeAll { $0 === wc }
         }
+        cascade(wc)
         wc.showWindow(nil)
+    }
+
+    /// Offsets a new window down-and-right from the current frontmost editor
+    /// window, matching TextEdit (which cascades from the frontmost window, not
+    /// merely the last one opened). The first window keeps the centered frame set
+    /// in its initializer.
+    private func cascade(_ wc: EditorWindowController) {
+        guard let window = wc.window else { return }
+        // Frontmost editor window other than the one being presented. `orderedWindows`
+        // is front-to-back, so the first match is the topmost.
+        let front = NSApp.orderedWindows.first { ordered in
+            ordered !== window && controllers.contains { $0.window === ordered }
+        }
+        guard let front = front else { return }
+
+        // `cascadeTopLeft(from:)` places the window's top-left at the given point and
+        // returns the next point shifted by AppKit's standard cascade delta. Seed it
+        // with the frontmost window's top-left to get that delta, then apply it — this
+        // offsets the new window without moving `front`.
+        let frontTopLeft = NSPoint(x: front.frame.minX, y: front.frame.maxY)
+        let offset = window.cascadeTopLeft(from: frontTopLeft)
+        _ = window.cascadeTopLeft(from: offset)
     }
 
     // MARK: - Menu

@@ -8,11 +8,11 @@ rendered to the 10 PNGs in the asset catalog.
 
 ## TL;DR / quick start
 
-- **Source of truth:** [`../make-icon.py`](../make-icon.py) (repo root). All tunables are constants at the top.
-- **Master art:** [`../vellum-icon.svg`](../vellum-icon.svg) (generated; don't hand-edit — re-run the script).
+- **Source of truth:** [`make-icon.py`](make-icon.py) (in this `design/` folder). All tunables are constants at the top.
+- **Master art:** [`vellum-icon.svg`](vellum-icon.svg) (generated; don't hand-edit — re-run the script).
 - **Regenerate + install all sizes:** `bash design/render-icons.sh`
 - **See it live:** `just clean && just build` (asset-catalog icons usually need a clean build; `killall Dock` if the old one lingers).
-- **Revert:** the original TextEdit-derived PNGs are in [`../icon-backup-textedit/`](../icon-backup-textedit/) — `‌/bin/cp -f icon-backup-textedit/*.png vellum/Assets.xcassets/AppIcon.appiconset/`.
+- **Revert:** the previous icon is committed in git — `‌git restore --source=HEAD -- vellum/Assets.xcassets/AppIcon.appiconset/`.
 
 To tweak: edit a constant in `make-icon.py`, run `bash design/render-icons.sh`, rebuild.
 
@@ -106,7 +106,7 @@ Refs: [Figma — Desperately seeking squircles](https://www.figma.com/blog/despe
 
 ## How it's built / how to regenerate
 
-1. `python3 make-icon.py` → writes `vellum-icon.svg` (1024 viewBox).
+1. `python3 design/make-icon.py` → writes `design/vellum-icon.svg` (1024 viewBox).
 2. Render that SVG to PNGs and install them. `design/render-icons.sh` does the whole thing:
    generate → render 7 unique pixel sizes with headless Chrome → copy into the asset catalog.
 
@@ -217,9 +217,9 @@ So nobody re-litigates settled choices:
 
 | path | what |
 |---|---|
-| `../make-icon.py` | the generator — edit constants here, then re-render |
-| `../vellum-icon.svg` | generated master art (1024) |
-| `../vellum/Assets.xcassets/AppIcon.appiconset/` | the 10 installed PNGs (the actual app icon) |
-| `../icon-backup-textedit/` | original TextEdit-derived PNGs, for reverting |
+| `design/make-icon.py` | the generator — edit constants here, then re-render |
+| `design/vellum-icon.svg` | generated master art (1024) |
 | `design/render-icons.sh` | regenerate + render + install all sizes |
 | `design/mockups/` | historical exploration HTML boards (open in a browser) |
+| `vellum/Assets.xcassets/AppIcon.appiconset/` | the 10 installed PNGs (the actual app icon) |
+| *(revert)* | previous icon: `git restore --source=HEAD -- vellum/Assets.xcassets/AppIcon.appiconset/` |
