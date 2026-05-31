@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>vellum — contrast prototypes</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", Helvetica, Arial, sans-serif; color:#1c1c22;
+    background:#eef1f5; transition: background .3s ease; --cell: linear-gradient(160deg,#eef2f7,#dde6f0 60%,#cdd9e8); }
+  body.bg-light   { --cell: linear-gradient(160deg,#eef2f7,#dde6f0 60%,#cdd9e8); }
+  body.bg-dark    { background:#15171d; color:#eee; --cell: linear-gradient(160deg,#23262e,#15171d 60%,#0c0d12); }
+  body.bg-vibrant { background:#3a3158; color:#fff; --cell: linear-gradient(150deg,#2b5876,#4e4376 55%,#a05c8a); }
+  header { position: sticky; top:0; z-index:5; display:flex; align-items:center; gap:16px; flex-wrap:wrap;
+    padding: 14px 26px; background: rgba(255,255,255,.8); backdrop-filter: saturate(180%) blur(14px); border-bottom: 1px solid rgba(0,0,0,.08); }
+  body.bg-dark header, body.bg-vibrant header { background: rgba(20,20,26,.6); color:#fff; border-color: rgba(255,255,255,.12); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .sub { font-size: 13px; opacity:.6; }
+  .controls { margin-left:auto; display:flex; gap:8px; }
+  .controls button { font:inherit; font-size:13px; cursor:pointer; padding:6px 14px; border-radius:999px;
+    border:1px solid rgba(127,127,127,.4); background:rgba(255,255,255,.85); color:#222; }
+  .controls button.active { background:#1c1c22; color:#fff; border-color:#1c1c22; }
+  .wrap { max-width:1320px; margin:0 auto; padding:10px 28px 60px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; opacity:.55; margin:34px 0 6px; }
+  h2 .hint { text-transform:none; letter-spacing:0; font-weight:400; }
+  .grid { display:grid; gap:20px; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); }
+  .card { display:flex; flex-direction:column; align-items:center; gap:10px; }
+  .cell { background:var(--cell); border-radius:26px; width:100%; aspect-ratio:1; display:flex; align-items:center; justify-content:center;
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.07); position:relative; }
+  .cell .mini { position:absolute; right:12px; bottom:12px; }
+  .lbl { font-size:12.5px; font-weight:600; text-align:center; }
+  .lbl span { font-weight:400; opacity:.65; }
+  img.ref { width:160px; height:160px; }
+</style>
+</head>
+<body class="bg-light">
+<header>
+  <h1>vellum — contrast prototypes</h1>
+  <span class="sub">lines &amp; feather contrast · R=176 squircle · pick a row item or a combined preset</span>
+  <div class="controls">
+    <button data-bg="bg-light" class="active">Light</button>
+    <button data-bg="bg-dark">Dark</button>
+    <button data-bg="bg-vibrant">Vibrant</button>
+  </div>
+</header>
+<div class="wrap" id="wrap"></div>
+
+<script>
+const rad = d => d * Math.PI / 180;
+let UID = 0;
+
+// ---- Figma squircle (ported from make-icon.py) ----
+function corner(R, s, budget) {
+  let p = (1 + s) * R; s = Math.min(s, budget / R - 1); p = Math.min(p, budget);
+  const am = 90 * (1 - s), arc = Math.sin(rad(am / 2)) * R * Math.SQRT2;
+  const alpha = (90 - am) / 2, p3p4 = R * Math.tan(rad(alpha / 2));
+  const beta = 45 * s, c = p3p4 * Math.cos(rad(beta)), d = c * Math.tan(rad(beta));
+  const b = (p - arc - c - d) / 3, a = 2 * b;
+  return { a, b, c, d, p, arc };
+}
+function squircle(w, h, R, s, ox, oy) {
+  const budget = Math.min(w, h) / 2; R = Math.min(R, budget);
+  const { a, b, c, d, p, arc } = corner(R, s, budget); const f = x => x.toFixed(3);
+  return `M ${f(ox+w-p)} ${f(oy)} c ${f(a)} 0 ${f(a+b)} 0 ${f(a+b+c)} ${f(d)} a ${f(R)} ${f(R)} 0 0 1 ${f(arc)} ${f(arc)} `
+    + `c ${f(d)} ${f(c)} ${f(d)} ${f(b+c)} ${f(d)} ${f(a+b+c)} L ${f(ox+w)} ${f(oy+h-p)} `
+    + `c 0 ${f(a)} 0 ${f(a+b)} ${f(-d)} ${f(a+b+c)} a ${f(R)} ${f(R)} 0 0 1 ${f(-arc)} ${f(arc)} `
+    + `c ${f(-c)} ${f(d)} ${f(-(b+c))} ${f(d)} ${f(-(a+b+c))} ${f(d)} L ${f(ox+p)} ${f(oy+h)} `
+    + `c ${f(-a)} 0 ${f(-(a+b))} 0 ${f(-(a+b+c))} ${f(-d)} a ${f(R)} ${f(R)} 0 0 1 ${f(-arc)} ${f(-arc)} `
+    + `c ${f(-d)} ${f(-c)} ${f(-d)} ${f(-(b+c))} ${f(-d)} ${f(-(a+b+c))} L ${f(ox)} ${f(oy+p)} `
+    + `c 0 ${f(-a)} 0 ${f(-(a+b))} ${f(d)} ${f(-(a+b+c))} a ${f(R)} ${f(R)} 0 0 1 ${f(arc)} ${f(-arc)} `
+    + `c ${f(c)} ${f(-d)} ${f(b+c)} ${f(-d)} ${f(a+b+c)} ${f(-d)} Z`;
+}
+const PAGE = squircle(712, 732, 176, 0.6, 150, 150);
+const BORDER = squircle(709, 729, 174.5, 0.6, 151.5, 151.5);
+const LINEYS = [246, 338, 430, 522, 614, 706, 798];
+
+// feather paths (verbatim from vellum-icon.svg, local coords)
+const F = {
+  lo: "M -145.87 5 C 20.84 50.4 54.18 92.74 160.87 100.8 C 320.91 100.8 414.26 50.4 520.95 0 L -145.87 -5 Z",
+  up: "M -145.87 -5 C 20.84 -60 54.18 -110.4 160.87 -120 C 320.91 -120 414.26 -60 520.95 0 L -145.87 5 Z",
+  spine: "M -145.87 -9 C 54.18 -5 320.90 -3 520.95 0 C 320.90 3 54.18 5 -145.87 9 Z",
+  hl: "M -125.87 -5 C 120.86 -3 287.56 -1.5 490.95 0",
+  tube: "M -145.87 -13 L -333.41 -9 L -520.95 0 L -333.41 9 L -145.87 13 Z",
+  nib: "M -520.95 0 L -462.95 -10 L -462.95 10 Z",
+  spec: "M -516.95 -1 L -480.95 -5 L -480.95 0 Z",
+};
+
+function icon(size, p) {
+  const id = 'v' + (UID++);
+  return `<svg viewBox="0 0 1024 1024" width="${size}" height="${size}">
+   <defs>
+     <linearGradient id="parch${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.parchTop}"/><stop offset="0.55" stop-color="${p.parchMid}"/><stop offset="1" stop-color="${p.parchBot}"/></linearGradient>
+     <radialGradient id="vign${id}" cx="0.5" cy="0.4" r="0.78"><stop offset="0.55" stop-color="rgba(120,90,40,0)"/><stop offset="1" stop-color="rgba(120,85,35,0.18)"/></radialGradient>
+     <linearGradient id="horn${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3ead2"/><stop offset="1" stop-color="#d6c39a"/></linearGradient>
+     <linearGradient id="fUp${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.upTop}"/><stop offset="1" stop-color="${p.upBot}"/></linearGradient>
+     <linearGradient id="fLo${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.loTop}"/><stop offset="1" stop-color="${p.loBot}"/></linearGradient>
+     <filter id="fsh${id}" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#3a2a08" flood-opacity="${p.fshOp}"/></filter>
+     <filter id="pgsh${id}" x="-25%" y="-25%" width="150%" height="150%"><feDropShadow dx="0" dy="9" stdDeviation="15" flood-color="#241803" flood-opacity="0.25"/></filter>
+     <clipPath id="clip${id}"><path d="${PAGE}"/></clipPath>
+   </defs>
+   <g transform="translate(-59.87 -46.38) scale(1.079)">
+     <g filter="url(#pgsh${id})"><path d="${PAGE}" fill="url(#parch${id})"/></g>
+     <path d="${PAGE}" fill="url(#vign${id})"/>
+     <g clip-path="url(#clip${id})">
+       <g stroke="${p.lineColor}" stroke-width="${p.lineW}" opacity="${p.lineOp}">${LINEYS.map(y => `<line x1="140" y1="${y}" x2="872" y2="${y}"/>`).join('')}</g>
+       <line x1="222" y1="140" x2="222" y2="892" stroke="${p.redColor}" stroke-width="${p.redW}" opacity="${p.redOp}"/>
+     </g>
+     <path d="${BORDER}" fill="none" stroke="rgba(120,90,40,0.14)" stroke-width="3"/>
+     <g transform="translate(659 516) rotate(-60.19)" filter="url(#fsh${id})">
+       <path d="${F.lo}" fill="url(#fLo${id})" stroke="${p.edgeLo}" stroke-width="${p.edgeW}"/>
+       <path d="${F.up}" fill="url(#fUp${id})" stroke="${p.edgeUp}" stroke-width="${p.edgeW}"/>
+       <path d="${F.spine}" fill="${p.spine}"/>
+       <path d="${F.hl}" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>
+       <path d="${F.tube}" fill="url(#horn${id})"/>
+       <path d="${F.nib}" fill="#23252e"/>
+       <path d="${F.spec}" fill="rgba(255,255,255,0.35)"/>
+       <line x1="-517.95" y1="0" x2="-363.42" y2="0" stroke="#5a4a2e" stroke-width="3.2" stroke-linecap="round"/>
+     </g>
+   </g></svg>`;
+}
+
+// base = current installed icon
+const base = {
+  lineColor:'#c2a877', lineOp:0.42, lineW:5.5,
+  redColor:'#cf6f63', redOp:0.45, redW:4,
+  upTop:'#fbf7ec', upBot:'#e7dcc1', loTop:'#ebe0c6', loBot:'#d8c9a6',
+  edgeUp:'#d8caa6', edgeLo:'#d0bf96', edgeW:1.6, spine:'#b29a6f', fshOp:0.25,
+  parchTop:'#fdf6e3', parchMid:'#f6eccf', parchBot:'#eedeb8',
+};
+const V = o => ({ ...base, ...o });
+
+// line-contrast presets
+const LINES = {
+  0:{ lineColor:'#c2a877', lineOp:0.42, redColor:'#cf6f63', redOp:0.45 },
+  1:{ lineColor:'#b8975f', lineOp:0.52, redColor:'#cf6356', redOp:0.55 },
+  2:{ lineColor:'#b0894e', lineOp:0.60, redColor:'#c8503f', redOp:0.62 },
+  3:{ lineColor:'#a67c3e', lineOp:0.70, redColor:'#c2452f', redOp:0.72 },
+  4:{ lineColor:'#9c6f30', lineOp:0.80, redColor:'#b83a24', redOp:0.82 },
+};
+// feather-contrast presets
+const FEAT = {
+  0:{ upTop:'#fbf7ec', upBot:'#e7dcc1', loTop:'#ebe0c6', loBot:'#d8c9a6', edgeUp:'#d8caa6', edgeLo:'#d0bf96', edgeW:1.6, spine:'#b29a6f', fshOp:0.25 },
+  1:{ upTop:'#fcf8ef', upBot:'#e6d9bb', loTop:'#e6d8b8', loBot:'#d2c29c', edgeUp:'#cbb487', edgeLo:'#c2ad7e', edgeW:1.8, spine:'#a98f60', fshOp:0.28 },
+  2:{ upTop:'#fdf9f0', upBot:'#e3d5b3', loTop:'#e0d0ad', loBot:'#cab68d', edgeUp:'#bda067', edgeLo:'#b89a60', edgeW:2.0, spine:'#9e8454', fshOp:0.32 },
+  3:{ upTop:'#fffaf2', upBot:'#e3d7ba', loTop:'#dac9a2', loBot:'#c1aa7d', edgeUp:'#ad8f50', edgeLo:'#a8884a', edgeW:2.2, spine:'#8f7444', fshOp:0.36 },
+  4:{ upTop:'#fffdf7', upBot:'#ded0ad', loTop:'#d3c08f', loBot:'#b89f6e', edgeUp:'#9c7d3e', edgeLo:'#967739', edgeW:2.4, spine:'#806637', fshOp:0.40 },
+};
+const PAGES = {
+  normal:{ parchTop:'#fdf6e3', parchMid:'#f6eccf', parchBot:'#eedeb8' },
+  deep:{ parchTop:'#f7ecd0', parchMid:'#eaddb8'.replace('ea','e9'), parchBot:'#ddca9f' },
+  deeper:{ parchTop:'#f3e6c4', parchMid:'#e3d2a8', parchBot:'#d4be93' },
+};
+PAGES.deep.parchMid = '#e9ddb8';
+
+const wrap = document.getElementById('wrap');
+function section(title, hint, cards) {
+  const sec = document.createElement('div');
+  sec.innerHTML = `<h2>${title} ${hint ? `<span class="hint">— ${hint}</span>` : ''}</h2>`;
+  const grid = document.createElement('div'); grid.className = 'grid';
+  for (const c of cards) {
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = c.ref
+      ? `<div class="cell"><img class="ref" src="../../vellum/Assets.xcassets/AppIcon.appiconset/icon_256x256.png"></div><div class="lbl">${c.name}<br><span>${c.sub||''}</span></div>`
+      : `<div class="cell">${icon(170, c.p)}<span class="mini">${icon(40, c.p)}</span></div><div class="lbl">${c.name}<br><span>${c.sub||''}</span></div>`;
+    grid.appendChild(card);
+  }
+  sec.appendChild(grid); wrap.appendChild(sec);
+}
+
+section('Reference', 'current vellum + the small thumbnail', [
+  { ref:true, name:'TextEdit-derived current', sub:'(installed now = Lines 0 / Feather 0)' },
+]);
+section('Lines only', 'feather fixed at current; 0 = now → 4 = max', [0,1,2,3,4].map(i => (
+  { name:`Lines ${i}`, sub:i===0?'current':`${LINES[i].lineOp}/${LINES[i].redOp} op`, p: V({ ...LINES[i] }) }
+)));
+section('Feather only', 'lines fixed at current; 0 = now → 4 = max', [0,1,2,3,4].map(i => (
+  { name:`Feather ${i}`, sub:i===0?'current':`shadow ${FEAT[i].fshOp}`, p: V({ ...FEAT[i] }) }
+)));
+// outline-only contrast: body fill + shadow stay at current (light), only the vane outline gets darker/clearer
+const OUT = ['#d4c39c', '#c1aa72', '#a98f53', '#8f7539', '#79612c'];
+section('Feather 1 — outline only (thin 1.8px)', 'body stays light; outline darker →', OUT.map((col,i)=>(
+  { name:`Outline ${i}`, sub:i===0?'~current':col, p: V({ edgeUp:col, edgeLo:col, edgeW:1.8 }) }
+)));
+section('Feather 2 — outline only (bold 2.8px)', 'body stays light; outline darker →', OUT.map((col,i)=>(
+  { name:`Outline ${i}`, sub:i===0?'~current':col, p: V({ edgeUp:col, edgeLo:col, edgeW:2.8 }) }
+)));
+section('Combined presets', 'lines + feather moved together', [
+  { name:'Current', sub:'L0 · F0', p: V({ ...LINES[0], ...FEAT[0] }) },
+  { name:'Subtle', sub:'L1 · F1', p: V({ ...LINES[1], ...FEAT[1] }) },
+  { name:'Medium', sub:'L2 · F2 (recommended)', p: V({ ...LINES[2], ...FEAT[2] }) },
+  { name:'Strong', sub:'L3 · F3', p: V({ ...LINES[3], ...FEAT[3] }) },
+  { name:'Max', sub:'L4 · F4', p: V({ ...LINES[4], ...FEAT[4] }) },
+]);
+section('Deeper page', 'darker/cooler cream so the white feather + lines pop more', [
+  { name:'Medium + deeper page', sub:'L2 · F2 · deep', p: V({ ...LINES[2], ...FEAT[2], ...PAGES.deep }) },
+  { name:'Strong + deeper page', sub:'L3 · F3 · deep', p: V({ ...LINES[3], ...FEAT[3], ...PAGES.deep }) },
+  { name:'Medium + deepest page', sub:'L2 · F2 · deeper', p: V({ ...LINES[2], ...FEAT[2], ...PAGES.deeper }) },
+]);
+
+const buttons = document.querySelectorAll('.controls button');
+buttons.forEach(b => b.addEventListener('click', () => {
+  document.body.className = b.dataset.bg;
+  buttons.forEach(x => x.classList.toggle('active', x === b));
+}));
+</script>
+</body>
+</html>

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>vellum — chosen quill (B2 + red margin)</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", Helvetica, Arial, sans-serif;
+    color:#1c1c22; background:#eef1f5; padding-bottom: 60px; }
+  header { padding: 18px 26px; background:#fff; border-bottom: 1px solid rgba(0,0,0,.08); }
+  header h1 { font-size: 17px; margin: 0 0 2px; font-weight: 600; }
+  header .sub { font-size: 13px; opacity: .6; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 34px 20px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; opacity: .55; margin: 34px 0 14px; }
+  .row { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; }
+  .swatch { width: 240px; height: 240px; border-radius: 30px; display: flex; align-items: center; justify-content: center;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+  .swatch.light   { background: linear-gradient(160deg,#eef2f7,#dde6f0 60%,#cdd9e8); }
+  .swatch.dark    { background: linear-gradient(160deg,#23262e,#15171d 60%,#0c0d12); }
+  .swatch.vibrant { background: linear-gradient(150deg,#2b5876,#4e4376 55%,#a05c8a); }
+  .stripbox { background: linear-gradient(160deg,#eef2f7,#dde6f0); border-radius: 22px; padding: 22px 30px;
+    display: flex; align-items: flex-end; gap: 26px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+  .ref { display: flex; gap: 18px; align-items: center; }
+  .ref img { width: 132px; height: 132px; }
+  .ref .t { font-size: 13px; opacity: .7; max-width: 320px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>vellum — chosen quill direction</h1>
+  <span class="sub">B2 extent + faint red margin · slim quill · floating inset page · lightly polished plume &amp; nib</span>
+</header>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="parch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdf6e3"/><stop offset="0.55" stop-color="#f6eccf"/><stop offset="1" stop-color="#eedeb8"/>
+    </linearGradient>
+    <radialGradient id="vign" cx="0.5" cy="0.4" r="0.78">
+      <stop offset="0.55" stop-color="rgba(120,90,40,0)"/><stop offset="1" stop-color="rgba(120,85,35,0.18)"/>
+    </radialGradient>
+    <linearGradient id="horn" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f3ead2"/><stop offset="1" stop-color="#d6c39a"/>
+    </linearGradient>
+    <linearGradient id="featherUp" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbf7ec"/><stop offset="1" stop-color="#e7dcc1"/>
+    </linearGradient>
+    <linearGradient id="featherLo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ebe0c6"/><stop offset="1" stop-color="#d8c9a6"/>
+    </linearGradient>
+    <filter id="fsh" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#3a2a08" flood-opacity="0.25"/>
+    </filter>
+    <filter id="pgsh" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="9" stdDeviation="15" flood-color="#241803" flood-opacity="0.25"/>
+    </filter>
+  </defs>
+</svg>
+
+<div class="wrap">
+  <h2>On a dock — light / dark / vibrant</h2>
+  <div class="row">
+    <div class="swatch light"   id="s1"></div>
+    <div class="swatch dark"    id="s2"></div>
+    <div class="swatch vibrant" id="s3"></div>
+  </div>
+
+  <h2>Small sizes — 128 / 64 / 32 / 16</h2>
+  <div class="stripbox" id="strip"></div>
+
+  <h2>vs. the TextEdit target</h2>
+  <div class="ref">
+    <img src="../../vellum/Assets.xcassets/AppIcon.appiconset/icon_256x256.png" alt="TextEdit target">
+    <div class="t">Same floating-page composition and the long diagonal instrument that grows out past the sheet — translated to vellum: cream parchment, sepia rules, a slim feather quill with an ink-cut nib, and the faint red margin line.</div>
+  </div>
+</div>
+
+<script>
+  let UID = 0;
+
+  function geo(N, P, bareFrac) {
+    const mx=(N[0]+P[0])/2, my=(N[1]+P[1])/2, dx=P[0]-N[0], dy=P[1]-N[1];
+    const len=Math.hypot(dx,dy), half=len/2, ang=Math.atan2(dy,dx)*180/Math.PI;
+    return { T:`translate(${mx.toFixed(1)} ${my.toFixed(1)}) rotate(${ang.toFixed(2)})`, xNib:-half, xTip:half, xVane:-half+bareFrac*len };
+  }
+
+  function vane(g, full) {
+    const a=g.xVane, t=g.xTip, span=t-a, peak=a+0.46*span, U=200*full, L=168*full;
+    const up = `M ${a} -5 C ${a+0.25*span} ${-0.5*U} ${peak-0.16*span} ${-0.92*U} ${peak} ${-U} `
+             + `C ${peak+0.24*span} ${-1.0*U} ${t-0.16*span} ${-0.5*U} ${t} 0 L ${a} 5 Z`;
+    const lo = `M ${a} 5 C ${a+0.25*span} ${0.5*L} ${peak-0.16*span} ${0.92*L} ${peak} ${L} `
+             + `C ${peak+0.24*span} ${1.0*L} ${t-0.16*span} ${0.5*L} ${t} 0 L ${a} -5 Z`;
+    return { up, lo };
+  }
+
+  function calamus(g) {
+    const a=g.xVane, n=g.xNib, mid=(a+n)/2;
+    return `<path d="M ${a} -13 L ${mid} -9 L ${n} 0 L ${mid} 9 L ${a} 13 Z" fill="url(#horn)"/>`
+      + `<path d="M ${n} 0 L ${n+58} -10 L ${n+58} 10 Z" fill="#23252e"/>`
+      + `<path d="M ${n+4} -1 L ${n+40} -5 L ${n+40} 0 Z" fill="rgba(255,255,255,0.35)"/>`
+      + `<line x1="${n+3}" y1="0" x2="${n+(a-n)*0.42}" y2="0" stroke="#5a4a2e" stroke-width="3.2" stroke-linecap="round"/>`;
+  }
+
+  function spine(g) {
+    const a=g.xVane, t=g.xTip, span=t-a;
+    return `<path d="M ${a} -9 C ${a+0.3*span} -5 ${t-0.3*span} -3 ${t} 0 C ${t-0.3*span} 3 ${a+0.3*span} 5 ${a} 9 Z" fill="#b29a6f"/>`
+      + `<path d="M ${a+20} -5 C ${a+0.4*span} -3 ${t-0.35*span} -1.5 ${t-30} 0" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>`;
+  }
+
+  function feather(g) {
+    const v = vane(g, 0.6);
+    return `<g transform="${g.T}" filter="url(#fsh)">`
+      + `<path d="${v.lo}" fill="url(#featherLo)" stroke="#d0bf96" stroke-width="1.6"/>`
+      + `<path d="${v.up}" fill="url(#featherUp)" stroke="#d8caa6" stroke-width="1.6"/>`
+      + spine(g) + calamus(g) + `</g>`;
+  }
+
+  function page(pg) {
+    const id='pg'+(UID++), {x,y,w,h,r}=pg, lx1=x+48, lx2=x+w-48, ys=[];
+    for (let Y=y+96; Y<y+h-44; Y+=92) ys.push(Y);
+    const rules = `<g stroke="#c2a877" stroke-width="5.5" stroke-linecap="round" opacity="0.42">`
+      + ys.map(Y=>`<line x1="${lx1}" y1="${Y}" x2="${lx2}" y2="${Y}"/>`).join('')+`</g>`;
+    const margin = `<line x1="${x+72}" y1="${y+22}" x2="${x+72}" y2="${y+h-22}" stroke="#cf6f63" stroke-width="4" opacity="0.45"/>`;
+    return `<defs><clipPath id="${id}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"/></clipPath></defs>
+      <g filter="url(#pgsh)"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="url(#parch)"/></g>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="url(#vign)"/>
+      <g clip-path="url(#${id})">${rules}${margin}</g>
+      <rect x="${x+1.5}" y="${y+1.5}" width="${w-3}" height="${h-3}" rx="${r-1}" fill="none" stroke="rgba(120,90,40,0.14)" stroke-width="3"/>`;
+  }
+
+  const PAGE = { x:150, y:150, w:712, h:732, r:66 };
+  const N = [400,968], P = [918,64];
+
+  function icon(size) {
+    const g = geo(N, P, 0.36);
+    return `<svg viewBox="0 0 1024 1024" width="${size}" height="${size}">${page(PAGE)}${feather(g)}</svg>`;
+  }
+
+  s1.innerHTML = s2.innerHTML = s3.innerHTML = icon(180);
+  document.getElementById('strip').innerHTML = icon(128)+icon(64)+icon(32)+icon(16);
+</script>
+</body>
+</html>

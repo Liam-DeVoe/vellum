@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>vellum — dock icon concepts</title>
+<style>
+  :root { --chip-bg: rgba(18,18,24,0.58); --chip-fg: #f4f0e6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", Helvetica, Arial, sans-serif;
+    color: #1c1c22;
+    transition: background 0.3s ease;
+  }
+  /* simulated desktops */
+  body.bg-light   { background: linear-gradient(160deg,#eef2f7,#dde6f0 60%,#cdd9e8); }
+  body.bg-dark    { background: linear-gradient(160deg,#23262e,#15171d 60%,#0c0d12); --chip-bg: rgba(0,0,0,0.5); }
+  body.bg-vibrant { background: linear-gradient(150deg,#2b5876,#4e4376 55%,#a05c8a); }
+
+  header {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 14px 26px;
+    background: rgba(255,255,255,0.72);
+    backdrop-filter: saturate(180%) blur(14px);
+    border-bottom: 1px solid rgba(0,0,0,0.08);
+  }
+  body.bg-dark header { background: rgba(20,20,26,0.7); color:#eee; border-color: rgba(255,255,255,0.1); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .sub { font-size: 13px; opacity: 0.6; }
+  .controls { margin-left: auto; display: flex; gap: 8px; }
+  .controls button {
+    font: inherit; font-size: 13px; cursor: pointer;
+    padding: 6px 14px; border-radius: 999px;
+    border: 1px solid rgba(0,0,0,0.18); background: rgba(255,255,255,0.85); color:#222;
+  }
+  .controls button.active { background: #1c1c22; color: #fff; border-color: #1c1c22; }
+
+  main {
+    display: grid; gap: 26px; padding: 34px;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    max-width: 1320px; margin: 0 auto;
+  }
+  .card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px; }
+  .hero { width: 180px; height: 180px; }
+  .hero svg, .strip svg { display: block; filter: drop-shadow(0 8px 14px rgba(0,0,0,0.32)); }
+  .strip { display: flex; align-items: flex-end; gap: 16px; height: 64px; }
+  .s64 { width: 64px; height: 64px; }
+  .s32 { width: 32px; height: 32px; }
+  .s16 { width: 16px; height: 16px; }
+
+  .caption {
+    background: var(--chip-bg); color: var(--chip-fg);
+    border-radius: 12px; padding: 10px 14px; width: 100%; max-width: 240px;
+  }
+  .caption .n { font-weight: 700; font-size: 14px; }
+  .caption .n span { font-weight: 500; opacity: 0.75; }
+  .caption .d { font-size: 12.5px; opacity: 0.85; margin-top: 4px; }
+  .ref .hero img { width: 180px; height: 180px; border-radius: 0; }
+</style>
+</head>
+<body class="bg-light">
+
+<!-- ============ master defs + symbols (hidden) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <clipPath id="squircle"><rect width="1024" height="1024" rx="228" ry="228"/></clipPath>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="10"/></filter>
+
+    <linearGradient id="parch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdf6e3"/>
+      <stop offset="0.55" stop-color="#f6eccf"/>
+      <stop offset="1" stop-color="#eedeb8"/>
+    </linearGradient>
+    <radialGradient id="vign" cx="0.5" cy="0.42" r="0.75">
+      <stop offset="0.55" stop-color="rgba(120,90,40,0)"/>
+      <stop offset="1" stop-color="rgba(120,85,35,0.20)"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fbeeb0"/>
+      <stop offset="0.4" stop-color="#e9c463"/>
+      <stop offset="0.7" stop-color="#c5912d"/>
+      <stop offset="1" stop-color="#8f6418"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbfbfd"/>
+      <stop offset="0.28" stop-color="#dfe2e7"/>
+      <stop offset="0.5" stop-color="#b6bbc2"/>
+      <stop offset="0.74" stop-color="#d6dadf"/>
+      <stop offset="1" stop-color="#8d939b"/>
+    </linearGradient>
+    <linearGradient id="resin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3c4366"/>
+      <stop offset="0.5" stop-color="#1d2138"/>
+      <stop offset="1" stop-color="#0c0e18"/>
+    </linearGradient>
+    <radialGradient id="wax" cx="0.4" cy="0.36" r="0.75">
+      <stop offset="0" stop-color="#ec6450"/>
+      <stop offset="0.5" stop-color="#cf3322"/>
+      <stop offset="1" stop-color="#7c150e"/>
+    </radialGradient>
+    <linearGradient id="flap" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fffaf0"/>
+      <stop offset="1" stop-color="#ecdfc2"/>
+    </linearGradient>
+
+    <!-- ===== fountain pen (tip -> bottom-left) ===== -->
+    <g id="fpen" transform="translate(512 512) rotate(-45)">
+      <path d="M -430 0 L -345 -30 L -300 -26 L -300 26 L -345 30 Z" fill="url(#gold)" stroke="#a9781f" stroke-width="2"/>
+      <line x1="-424" y1="0" x2="-312" y2="0" stroke="#8f6418" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="-318" cy="0" r="9" fill="#8f6418"/>
+      <path d="M -300 -26 L -258 -33 L -258 33 L -300 26 Z" fill="#15171f"/>
+      <path d="M -258 -34 L 300 -34 C 338 -34 362 -18 362 0 C 362 18 338 34 300 34 L -258 34 Z" fill="url(#resin)"/>
+      <path d="M -244 -22 L 318 -22 C 330 -22 330 -13 318 -13 L -244 -13 Z" fill="rgba(255,255,255,0.20)"/>
+      <rect x="-262" y="-35" width="20" height="70" rx="3" fill="url(#gold)"/>
+      <rect x="150" y="-35" width="16" height="70" fill="url(#gold)"/>
+      <path d="M 285 -34 L 152 -34 C 138 -34 138 -52 152 -52 L 285 -52 C 300 -52 300 -34 285 -34 Z" fill="url(#gold)"/>
+    </g>
+
+    <!-- ===== silver click pen (tip -> bottom-left) ===== -->
+    <g id="spen" transform="translate(512 512) rotate(-45)">
+      <path d="M -430 0 L -352 -20 L -352 20 Z" fill="url(#silver)" stroke="#7e848c" stroke-width="1.5"/>
+      <path d="M -430 0 L -400 -7 L -400 7 Z" fill="#4a4f57"/>
+      <rect x="-352" y="-29" width="74" height="58" rx="7" fill="url(#silver)"/>
+      <g stroke="#9aa0a8" stroke-width="3" opacity="0.55">
+        <line x1="-338" y1="-26" x2="-338" y2="26"/>
+        <line x1="-320" y1="-26" x2="-320" y2="26"/>
+        <line x1="-302" y1="-26" x2="-302" y2="26"/>
+      </g>
+      <path d="M -280 -32 L 330 -32 C 366 -32 366 32 330 32 L -280 32 Z" fill="url(#silver)"/>
+      <rect x="-286" y="-33" width="14" height="66" fill="#9aa0a8"/>
+      <path d="M 300 -32 L 182 -32 C 168 -32 168 -50 182 -50 L 300 -50 C 314 -50 314 -32 300 -32 Z" fill="url(#silver)" stroke="#9aa0a8" stroke-width="1.5"/>
+      <rect x="360" y="-15" width="48" height="30" rx="9" fill="url(#silver)"/>
+      <rect x="-268" y="-22" width="588" height="8" rx="4" fill="rgba(255,255,255,0.5)"/>
+    </g>
+
+    <!-- ===== feather quill (tip -> bottom-left) ===== -->
+    <g id="quill" transform="translate(512 512) rotate(-45)">
+      <path d="M -150 -10 C 60 -150 250 -176 372 -86 C 300 -72 120 -58 -120 0 Z" fill="#fbf6ea" stroke="#d9cba8" stroke-width="2"/>
+      <path d="M -120 0 C 80 -36 240 -30 332 8 C 240 42 90 46 -150 6 Z" fill="#f0e7d0" stroke="#d9cba8" stroke-width="2"/>
+      <g stroke="#dccfae" stroke-width="2.5" opacity="0.8">
+        <line x1="20" y1="-78" x2="48" y2="-18"/>
+        <line x1="110" y1="-96" x2="138" y2="-26"/>
+        <line x1="200" y1="-104" x2="228" y2="-30"/>
+        <line x1="280" y1="-96" x2="300" y2="-28"/>
+      </g>
+      <path d="M -430 4 C -250 -2 0 -18 360 -56 L 360 -44 C 0 -8 -250 8 -426 12 Z" fill="#cbb98f"/>
+      <path d="M -430 4 L -362 -8 L -350 6 L -426 12 Z" fill="#5b4a2c"/>
+      <line x1="-428" y1="7" x2="-360" y2="-3" stroke="#3d3018" stroke-width="3"/>
+    </g>
+  </defs>
+
+  <!-- ============ icon symbols ============ -->
+
+  <!-- 1. minimal recolor (silver pen on cream) -->
+  <symbol id="ic1" viewBox="0 0 1024 1024">
+    <g clip-path="url(#squircle)">
+      <rect width="1024" height="1024" fill="url(#parch)"/>
+      <rect width="1024" height="1024" fill="url(#vign)"/>
+      <g stroke="#c2a877" stroke-width="6" stroke-linecap="round" opacity="0.55">
+        <line x1="130" y1="232" x2="894" y2="232"/>
+        <line x1="130" y1="344" x2="894" y2="344"/>
+        <line x1="130" y1="456" x2="894" y2="456"/>
+        <line x1="130" y1="568" x2="894" y2="568"/>
+        <line x1="130" y1="680" x2="894" y2="680"/>
+        <line x1="130" y1="792" x2="894" y2="792"/>
+      </g>
+      <use href="#spen"/>
+    </g>
+    <rect x="3" y="3" width="1018" height="1018" rx="226" fill="none" stroke="rgba(90,60,20,0.12)" stroke-width="4"/>
+  </symbol>
+
+  <!-- 2. fountain pen on cream -->
+  <symbol id="ic2" viewBox="0 0 1024 1024">
+    <g clip-path="url(#squircle)">
+      <rect width="1024" height="1024" fill="url(#parch)"/>
+      <rect width="1024" height="1024" fill="url(#vign)"/>
+      <g stroke="#c2a877" stroke-width="6" stroke-linecap="round" opacity="0.55">
+        <line x1="130" y1="232" x2="894" y2="232"/>
+        <line x1="130" y1="344" x2="894" y2="344"/>
+        <line x1="130" y1="456" x2="894" y2="456"/>
+        <line x1="130" y1="568" x2="894" y2="568"/>
+        <line x1="130" y1="680" x2="894" y2="680"/>
+        <line x1="130" y1="792" x2="894" y2="792"/>
+      </g>
+      <use href="#fpen"/>
+    </g>
+    <rect x="3" y="3" width="1018" height="1018" rx="226" fill="none" stroke="rgba(90,60,20,0.12)" stroke-width="4"/>
+  </symbol>
+
+  <!-- 3. feather quill on cream -->
+  <symbol id="ic3" viewBox="0 0 1024 1024">
+    <g clip-path="url(#squircle)">
+      <rect width="1024" height="1024" fill="url(#parch)"/>
+      <rect width="1024" height="1024" fill="url(#vign)"/>
+      <g stroke="#c2a877" stroke-width="6" stroke-linecap="round" opacity="0.5">
+        <line x1="130" y1="248" x2="894" y2="248"/>
+        <line x1="130" y1="380" x2="894" y2="380"/>
+        <line x1="130" y1="512" x2="894" y2="512"/>
+        <line x1="130" y1="644" x2="894" y2="644"/>
+        <line x1="130" y1="776" x2="894" y2="776"/>
+      </g>
+      <use href="#quill"/>
+    </g>
+    <rect x="3" y="3" width="1018" height="1018" rx="226" fill="none" stroke="rgba(90,60,20,0.12)" stroke-width="4"/>
+  </symbol>
+
+  <!-- 4. calligraphy ruling + fountain pen -->
+  <symbol id="ic4" viewBox="0 0 1024 1024">
+    <g clip-path="url(#squircle)">
+      <rect width="1024" height="1024" fill="url(#parch)"/>
+      <rect width="1024" height="1024" fill="url(#vign)"/>
+      <g stroke-linecap="round">
+        <!-- group helper: ascender(faint) / x-height(med) / baseline(dark) / descender(faint) -->
+        <g>
+          <line x1="130" y1="270" x2="894" y2="270" stroke="#d8c7a0" stroke-width="3"/>
+          <line x1="130" y1="310" x2="894" y2="310" stroke="#c9b48a" stroke-width="3"/>
+          <line x1="130" y1="360" x2="894" y2="360" stroke="#a8855a" stroke-width="7"/>
+          <line x1="130" y1="400" x2="894" y2="400" stroke="#d8c7a0" stroke-width="3"/>
+        </g>
+        <g>
+          <line x1="130" y1="470" x2="894" y2="470" stroke="#d8c7a0" stroke-width="3"/>
+          <line x1="130" y1="510" x2="894" y2="510" stroke="#c9b48a" stroke-width="3"/>
+          <line x1="130" y1="560" x2="894" y2="560" stroke="#a8855a" stroke-width="7"/>
+          <line x1="130" y1="600" x2="894" y2="600" stroke="#d8c7a0" stroke-width="3"/>
+        </g>
+        <g>
+          <line x1="130" y1="670" x2="894" y2="670" stroke="#d8c7a0" stroke-width="3"/>
+          <line x1="130" y1="710" x2="894" y2="710" stroke="#c9b48a" stroke-width="3"/>
+          <line x1="130" y1="760" x2="894" y2="760" stroke="#a8855a" stroke-width="7"/>
+          <line x1="130" y1="800" x2="894" y2="800" stroke="#d8c7a0" stroke-width="3"/>
+        </g>
+      </g>
+      <use href="#fpen"/>
+    </g>
+    <rect x="3" y="3" width="1018" height="1018" rx="226" fill="none" stroke="rgba(90,60,20,0.12)" stroke-width="4"/>
+  </symbol>
+
+  <!-- 5. illuminated drop-cap V -->
+  <symbol id="ic5" viewBox="0 0 1024 1024">
+    <g clip-path="url(#squircle)">
+      <rect width="1024" height="1024" fill="url(#parch)"/>
+      <rect width="1024" height="1024" fill="url(#vign)"/>
+      <!-- faux manuscript text -->
+      <g stroke="#b89b6a" stroke-width="9" stroke-linecap="round" opacity="0.5">
+        <line x1="520" y1="210" x2="884" y2="210"/>
+        <line x1="520" y1="285" x2="848" y2="285"/>
+        <line x1="520" y1="360" x2="884" y2="360"/>
+        <line x1="520" y1="435" x2="800" y2="435"/>
+        <line x1="150" y1="600" x2="884" y2="600"/>
+        <line x1="150" y1="675" x2="860" y2="675"/>
+        <line x1="150" y1="750" x2="884" y2="750"/>
+        <line x1="150" y1="825" x2="700" y2="825"/>
+      </g>
+      <!-- illuminated initial -->
+      <rect x="140" y="150" width="320" height="320" rx="14" fill="#21347e"/>
+      <rect x="140" y="150" width="320" height="320" rx="14" fill="none" stroke="url(#gold)" stroke-width="14"/>
+      <rect x="166" y="176" width="268" height="268" rx="6" fill="none" stroke="#5e74c9" stroke-width="4" opacity="0.7"/>
+      <!-- gold corner flourishes -->
+      <g fill="none" stroke="url(#gold)" stroke-width="9" stroke-linecap="round">
+        <path d="M 150 230 C 110 210 110 150 175 150"/>
+        <path d="M 450 230 C 490 210 490 150 425 150"/>
+        <path d="M 150 390 C 110 410 110 470 175 470"/>
+        <path d="M 450 390 C 490 410 490 470 425 470"/>
+      </g>
+      <text x="300" y="312" text-anchor="middle" dominant-baseline="middle"
+            font-family="Georgia, 'Times New Roman', serif" font-weight="700"
+            font-size="290" fill="url(#gold)" stroke="#7a5616" stroke-width="3">V</text>
+    </g>
+    <rect x="3" y="3" width="1018" height="1018" rx="226" fill="none" stroke="rgba(90,60,20,0.12)" stroke-width="4"/>
+  </symbol>
+
+  <!-- 6. wax seal accent (fountain pen + seal) -->
+  <symbol id="ic6" viewBox="0 0 1024 1024">
+    <g clip-path="url(#squircle)">
+      <rect width="1024" height="1024" fill="url(#parch)"/>
+      <rect width="1024" height="1024" fill="url(#vign)"/>
+      <g stroke="#c2a877" stroke-width="6" stroke-linecap="round" opacity="0.5">
+        <line x1="130" y1="232" x2="894" y2="232"/>
+        <line x1="130" y1="344" x2="894" y2="344"/>
+        <line x1="130" y1="456" x2="894" y2="456"/>
+        <line x1="130" y1="568" x2="760" y2="568"/>
+        <line x1="130" y1="680" x2="640" y2="680"/>
+      </g>
+      <use href="#fpen"/>
+      <!-- wax seal -->
+      <g transform="translate(792 792)">
+        <g fill="url(#wax)">
+          <circle cx="0" cy="0" r="118"/>
+          <circle cx="108" cy="40" r="26"/>
+          <circle cx="40" cy="108" r="26"/>
+          <circle cx="-108" cy="-36" r="24"/>
+          <circle cx="-36" cy="-110" r="24"/>
+          <circle cx="-100" cy="64" r="22"/>
+          <circle cx="80" cy="-90" r="22"/>
+          <circle cx="116" cy="-30" r="20"/>
+        </g>
+        <circle cx="0" cy="0" r="92" fill="none" stroke="rgba(70,10,5,0.28)" stroke-width="7"/>
+        <ellipse cx="-38" cy="-44" rx="44" ry="28" fill="rgba(255,255,255,0.22)"/>
+        <text x="0" y="6" text-anchor="middle" dominant-baseline="middle"
+              font-family="Georgia, serif" font-weight="700" font-size="130" fill="#7c150e">V</text>
+        <text x="-3" y="3" text-anchor="middle" dominant-baseline="middle"
+              font-family="Georgia, serif" font-weight="700" font-size="130" fill="rgba(255,190,170,0.30)">V</text>
+      </g>
+    </g>
+    <rect x="3" y="3" width="1018" height="1018" rx="226" fill="none" stroke="rgba(90,60,20,0.12)" stroke-width="4"/>
+  </symbol>
+
+  <!-- 7. turned corner / palimpsest -->
+  <symbol id="ic7" viewBox="0 0 1024 1024">
+    <g clip-path="url(#squircle)">
+      <rect width="1024" height="1024" fill="url(#parch)"/>
+      <rect width="1024" height="1024" fill="url(#vign)"/>
+      <g stroke="#b89b6a" stroke-width="7" stroke-linecap="round" opacity="0.45">
+        <line x1="150" y1="250" x2="874" y2="250"/>
+        <line x1="150" y1="350" x2="874" y2="350"/>
+        <line x1="150" y1="450" x2="874" y2="450"/>
+        <line x1="150" y1="550" x2="820" y2="550"/>
+        <line x1="150" y1="650" x2="700" y2="650"/>
+        <line x1="150" y1="750" x2="560" y2="750"/>
+      </g>
+      <!-- shadow cast by lifted flap -->
+      <path d="M 1024 740 L 740 1024 L 740 740 Z" transform="translate(-14 -14)"
+            fill="rgba(45,28,6,0.20)" filter="url(#soft)"/>
+      <!-- folded-back underside of the corner -->
+      <path d="M 1024 740 L 740 1024 L 740 740 Z" fill="url(#flap)"/>
+      <path d="M 1024 740 L 740 1024" stroke="rgba(120,90,40,0.30)" stroke-width="4"/>
+      <path d="M 1018 752 L 752 1018" stroke="rgba(255,255,255,0.55)" stroke-width="3"/>
+    </g>
+    <rect x="3" y="3" width="1018" height="1018" rx="226" fill="none" stroke="rgba(90,60,20,0.12)" stroke-width="4"/>
+  </symbol>
+</svg>
+
+<header>
+  <h1>vellum — dock icon concepts</h1>
+  <span class="sub">flip the background to judge them like a real dock · small sizes test legibility</span>
+  <div class="controls">
+    <button data-bg="bg-light" class="active">Light</button>
+    <button data-bg="bg-dark">Dark</button>
+    <button data-bg="bg-vibrant">Vibrant</button>
+  </div>
+</header>
+
+<main id="grid"></main>
+
+<script>
+  const concepts = [
+    { id:'ref', name:'Current', sub:'(TextEdit verbatim)', d:'White legal pad + silver click pen. The baseline we are riffing on.' },
+    { id:'ic1', name:'1 · Minimal recolor', sub:'', d:'Same composition, cream parchment, sepia rules. Lowest risk; reads as TextEdit’s sibling.' },
+    { id:'ic2', name:'2 · Fountain pen', sub:'(recommended)', d:'Cream sheet + dark resin pen with gold nib. Refined, manuscript-era, still modern.' },
+    { id:'ic3', name:'3 · Feather quill', sub:'', d:'Most literal vellum read. Watch the small-size legibility and “journal app” vibe.' },
+    { id:'ic4', name:'4 · Calligraphy ruling', sub:'', d:'Baseline / x-height / ascender guides in sepia. A quiet nod for letterform nerds.' },
+    { id:'ic5', name:'5 · Illuminated V', sub:'', d:'Gold initial on a lapis ground. Strong brand mark; ornate detail fades when tiny.' },
+    { id:'ic6', name:'6 · Wax seal', sub:'', d:'Fountain pen + a burgundy wax “V” seal for a single saturated focal point.' },
+    { id:'ic7', name:'7 · Turned corner', sub:'', d:'Dog-eared parchment (palimpsest). Clean, modern, distinct silhouette.' },
+  ];
+
+  const grid = document.getElementById('grid');
+  for (const c of concepts) {
+    const card = document.createElement('div');
+    card.className = 'card' + (c.id === 'ref' ? ' ref' : '');
+    const hero = c.id === 'ref'
+      ? `<div class="hero"><img src="../../vellum/Assets.xcassets/AppIcon.appiconset/icon_256x256.png" alt="current icon"></div>`
+      : `<div class="hero"><svg viewBox="0 0 1024 1024" width="180" height="180"><use href="#${c.id}"/></svg></div>`;
+    const strip = c.id === 'ref' ? '' : `
+      <div class="strip">
+        <svg class="s64" viewBox="0 0 1024 1024"><use href="#${c.id}"/></svg>
+        <svg class="s32" viewBox="0 0 1024 1024"><use href="#${c.id}"/></svg>
+        <svg class="s16" viewBox="0 0 1024 1024"><use href="#${c.id}"/></svg>
+      </div>`;
+    card.innerHTML = `
+      ${hero}
+      ${strip}
+      <div class="caption">
+        <div class="n">${c.name} <span>${c.sub}</span></div>
+        <div class="d">${c.d}</div>
+      </div>`;
+    grid.appendChild(card);
+  }
+
+  // background toggle
+  const buttons = document.querySelectorAll('.controls button');
+  buttons.forEach(b => b.addEventListener('click', () => {
+    document.body.className = b.dataset.bg;
+    buttons.forEach(x => x.classList.toggle('active', x === b));
+  }));
+</script>
+</body>
+</html>
