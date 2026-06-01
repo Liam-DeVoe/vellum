@@ -904,7 +904,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             dragAnchorRange = r
             setSelection(r)
         case 3:
-            let r = visualLineRange(at: idx)
+            let r = logicalLineRange(at: idx)
             dragGranularity = .line
             dragAnchorRange = r
             setSelection(r)
@@ -921,7 +921,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         switch dragGranularity {
         case .character: setCaret(idx, extending: true, affinity: aff)
         case .word: extendSelectionToCover(unit: wordRange(in: text as NSString, at: idx))
-        case .line: extendSelectionToCover(unit: visualLineRange(at: idx))
+        case .line: extendSelectionToCover(unit: logicalLineRange(at: idx))
         }
     }
 
@@ -947,11 +947,29 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         needsDisplay = true
     }
 
-    private func visualLineRange(at index: Int) -> NSRange {
-        let lay = currentLayout
-        guard !lay.lines.isEmpty else { return NSRange(location: 0, length: 0) }
-        let i = lay.lineIndex(forCharIndex: index)
-        return lay.lines[i].range
+    /// The full logical line (paragraph) containing `index`, bounded by `\n`/`\r`.
+    /// Matches TextEdit's triple-click: the whole logical line is selected even
+    /// when it soft-wraps across several visual lines. The trailing newline is
+    /// included, consistent with a hard `LayoutLine.range`.
+    private func logicalLineRange(at index: Int) -> NSRange {
+        let ns = text as NSString
+        let length = ns.length
+        var start = min(index, length)
+        while start > 0 {
+            let c = ns.character(at: start - 1)
+            if c == 0x0A || c == 0x0D { break }
+            start -= 1
+        }
+        var end = min(index, length)
+        while end < length {
+            let c = ns.character(at: end)
+            end += 1
+            if c == 0x0A || c == 0x0D {
+                if c == 0x0D && end < length && ns.character(at: end) == 0x0A { end += 1 }
+                break
+            }
+        }
+        return NSRange(location: start, length: end - start)
     }
 
     private func charIndexAndAffinity(at point: CGPoint) -> (Int, Affinity) {
