@@ -258,7 +258,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         for line in lay.lines {
             let lineStart = line.range.location
             let lineEnd = line.range.location + line.range.length
-            if lineEnd < start || lineStart > end { continue }
+            if lineEnd <= start || lineStart > end { continue }
             if line.range.length == 0 && lineStart == end { continue }
             let segStart = max(start, lineStart)
             let segEnd = min(end, lineEnd)
