@@ -1058,11 +1058,34 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         undoManager?.redo()
     }
 
+    // MARK: - Font size
+
+    /// Bounds for the Bigger/Smaller commands (⌘+ / ⌘-), matching the range a
+    /// monospaced editor stays legible in.
+    private let minFontSize: CGFloat = 4
+    private let maxFontSize: CGFloat = 288
+
+    /// Point-size change per Bigger/Smaller press.
+    private let fontSizeStep: CGFloat = 2
+
+    /// Resize the editor font by `delta` points, clamped to `[minFontSize,
+    /// maxFontSize]`. Setting `font` invalidates the layout via its `didSet`.
+    private func adjustFontSize(by delta: CGFloat) {
+        let newSize = min(max(font.pointSize + delta, minFontSize), maxFontSize)
+        guard newSize != font.pointSize else { return }
+        font = NSFont(descriptor: font.fontDescriptor, size: newSize) ?? font
+    }
+
+    @objc func makeTextBigger(_ sender: Any?) { adjustFontSize(by: fontSizeStep) }
+    @objc func makeTextSmaller(_ sender: Any?) { adjustFontSize(by: -fontSizeStep) }
+
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)), #selector(cut(_:)): return hasSelection
         case #selector(undo(_:)): return undoManager?.canUndo ?? false
         case #selector(redo(_:)): return undoManager?.canRedo ?? false
+        case #selector(makeTextBigger(_:)): return font.pointSize < maxFontSize
+        case #selector(makeTextSmaller(_:)): return font.pointSize > minFontSize
         default: return true
         }
     }

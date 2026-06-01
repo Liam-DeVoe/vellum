@@ -271,6 +271,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         editItem.submenu = editMenu
 
+        // Format menu
+        let formatItem = NSMenuItem()
+        main.addItem(formatItem)
+        let formatMenu = NSMenu(title: "Format")
+        let fontSubmenuItem = NSMenuItem(title: "Font", action: nil, keyEquivalent: "")
+        let fontSubmenu = NSMenu(title: "Font")
+        fontSubmenu.addItem(
+            withTitle: "Bigger",
+            action: #selector(EditorView.makeTextBigger(_:)),
+            keyEquivalent: "+"
+        )
+        fontSubmenu.addItem(
+            withTitle: "Smaller",
+            action: #selector(EditorView.makeTextSmaller(_:)),
+            keyEquivalent: "-"
+        )
+        fontSubmenuItem.submenu = fontSubmenu
+        formatMenu.addItem(fontSubmenuItem)
+        formatItem.submenu = formatMenu
+
         NSApp.mainMenu = main
     }
 }
