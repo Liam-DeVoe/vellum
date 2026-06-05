@@ -6,7 +6,7 @@
   "tabWidth": 4,
   "lineLength": 100,
   "maximumBlankLines": 1,
-  "respectsExistingLineBreaks": false,
+  "respectsExistingLineBreaks": true,
   "lineBreakBeforeControlFlowKeywords": false,
   "lineBreakBeforeEachArgument": true,
   "rules": {

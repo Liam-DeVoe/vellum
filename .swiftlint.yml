@@ -24,6 +24,8 @@ disabled_rules:
   - file_length
   - function_body_length
   - type_body_length
+  - trailing_comma
+  - implicit_optional_initialization
 
 analyzer_rules:
   - unused_import
@@ -48,6 +50,5 @@ opt_in_rules:
   - overridden_super_call
   - prohibited_super_call
   - prefer_self_type_over_type_of_self
-  - convenience_type
   - discouraged_optional_boolean
   - discouraged_optional_collection

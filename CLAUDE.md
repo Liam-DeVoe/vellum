@@ -66,10 +66,6 @@ main.swift
 
 Each window owns one `EditorView` inside an `NSScrollView`, plus a `FindBar` pinned to the top (toggled by `findBarVisible`). `layoutContent()` is called from `windowDidResize` and on find-bar visibility changes. File I/O is plain `String(contentsOf:)` / `text.write(to:)` UTF-8; dirty tracking comes from `editor.onChange`. Find actions (`performFindAction`, `findNextAction`, etc.) are routed through the responder chain from the menu bar — they require the window controller to be in the chain (it is, because `NSWindowController` sits between `NSWindow` and `NSApplication`).
 
-### Sandbox
-
-The app is sandboxed (`vellum.entitlements`) with `com.apple.security.files.user-selected.read-write` — file access is granted only through `NSOpenPanel`/`NSSavePanel`, so don't add code paths that read/write arbitrary paths without going through those panels.
-
 ## Conventions
 
 - All character offsets are UTF-16 (`NSString.length`), not `String.Index` or Unicode scalars. Be careful at surrogate-pair boundaries.

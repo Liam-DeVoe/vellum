@@ -127,7 +127,7 @@ final class KeepDraftPanel: NSObject {
 
         let views = [
             icon, title, subtitle, saveAsLabel, nameField, whereLabel, wherePopUp, whereBrowse,
-            separator, deleteButton, cancelButton, saveButton
+            separator, deleteButton, cancelButton, saveButton,
         ]
         for view in views {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -188,7 +188,7 @@ final class KeepDraftPanel: NSObject {
             cancelButton.trailingAnchor.constraint(
                 equalTo: saveButton.leadingAnchor,
                 constant: -12
-            ), cancelButton.centerYAnchor.constraint(equalTo: deleteButton.centerYAnchor)
+            ), cancelButton.centerYAnchor.constraint(equalTo: deleteButton.centerYAnchor),
         ])
 
         return content

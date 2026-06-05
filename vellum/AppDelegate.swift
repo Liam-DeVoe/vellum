@@ -10,7 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         newDocument(nil)
         NSApp.activate(ignoringOtherApps: true)
         if ProcessInfo.processInfo.environment["VELLUM_KEEP_PANEL"] != nil {
-            DispatchQueue.main.async { [weak self] in self?.controllers.first?.debugPresentKeepPanel() }
+            DispatchQueue.main.async { [weak self] in
+                self?.controllers.first?.debugPresentKeepPanel()
+            }
         }
     }
 

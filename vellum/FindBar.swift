@@ -57,7 +57,10 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
 
     /// Configures a borderless symbol button (the prev/next chevrons).
     private func styleSymbolButton(
-        _ button: NSButton, symbol: String, description: String, action: Selector
+        _ button: NSButton,
+        symbol: String,
+        description: String,
+        action: Selector
     ) {
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
@@ -86,10 +89,17 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
         addSubview(findField)
 
         styleSymbolButton(
-            prevButton, symbol: "chevron.up", description: "Previous",
-            action: #selector(prevTapped))
+            prevButton,
+            symbol: "chevron.up",
+            description: "Previous",
+            action: #selector(prevTapped)
+        )
         styleSymbolButton(
-            nextButton, symbol: "chevron.down", description: "Next", action: #selector(nextTapped))
+            nextButton,
+            symbol: "chevron.down",
+            description: "Next",
+            action: #selector(nextTapped)
+        )
         addSubview(prevButton)
         addSubview(nextButton)
 
