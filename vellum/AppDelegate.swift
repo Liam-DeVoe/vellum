@@ -7,7 +7,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
-        newDocument(nil)
+        // If launched by opening a file (Finder double-click, drag-to-dock, etc.),
+        // `application(_:open:)` supplies the window(s). Only fall back to a blank
+        // untitled document when nothing was opened. Deferred a runloop turn so any
+        // pending open Apple Event is processed first, regardless of delivery order.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.controllers.isEmpty else { return }
+            self.newDocument(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
         if ProcessInfo.processInfo.environment["VELLUM_KEEP_PANEL"] != nil {
             DispatchQueue.main.async { [weak self] in
@@ -99,6 +106,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard result == .OK, let url = panel.url, let self = self else { return }
             self.openFile(at: url)
         }
+    }
+
+    /// Files opened from Finder (double-click, drag-to-dock, "Open With") arrive
+    /// here via the open-documents Apple Event rather than through `openDocument`.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { openFile(at: url) }
     }
 
     func openFile(at url: URL) {

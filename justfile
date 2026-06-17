@@ -5,6 +5,8 @@ scheme    := "vellum"
 config    := "Debug"
 ddata     := "build"
 app       := ddata / "Build/Products" / config / (scheme + ".app")
+rel_app   := ddata / "Build/Products/Release" / (scheme + ".app")
+installed := "/Applications" / (scheme + ".app")
 
 xcb       := "xcodebuild -project " + project + " -scheme " + scheme + " -derivedDataPath " + ddata
 
@@ -27,6 +29,10 @@ build *args:
 
 run: build
     open "{{app}}"
+
+deploy: (build "--config" "release")
+    rm -rf "{{installed}}"
+    cp -R "{{rel_app}}" "{{installed}}"
 
 test:
     {{xcb}} -destination "platform=macOS" test
