@@ -5,10 +5,16 @@ scheme    := "vellum"
 config    := "Debug"
 ddata     := "build"
 app       := ddata / "Build/Products" / config / (scheme + ".app")
-rel_app   := ddata / "Build/Products/Release" / (scheme + ".app")
+release_app   := ddata / "Build/Products/Release" / (scheme + ".app")
 installed := "/Applications" / (scheme + ".app")
 
 xcb       := "xcodebuild -project " + project + " -scheme " + scheme + " -derivedDataPath " + ddata
+lsregister     := "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+# Canonical bundle id for the installed app. Release builds use a distinct
+# `.release` id (see pbxproj) so a bare `just build --config release` can never
+# collide with /Applications for file associations; deploy overrides it back to
+# this canonical id so the installed copy is the sole owner of the association.
+production_id   := "playground.vellum"
 
 build *args:
     @cfg="{{config}}"; verbose=""; want_cfg=""; \
@@ -30,9 +36,13 @@ build *args:
 run: build
     open "{{app}}"
 
-deploy: (build "--config" "release")
+deploy:
+    @{{xcb}} -configuration Release PRODUCT_BUNDLE_IDENTIFIER={{production_id}} build 2>&1 | grep -E "(error|warning):"; exit ${PIPESTATUS[0]}
     rm -rf "{{installed}}"
-    cp -R "{{rel_app}}" "{{installed}}"
+    cp -R "{{release_app}}" "{{installed}}"
+    -{{lsregister}} -u "{{release_app}}"
+    rm -rf "{{release_app}}"
+    {{lsregister}} -f "{{installed}}"
 
 test:
     {{xcb}} -destination "platform=macOS" test
