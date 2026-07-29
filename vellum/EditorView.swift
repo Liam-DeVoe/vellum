@@ -128,6 +128,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     var selectionRange: NSRange { selection.range }
     var hasSelection: Bool { !selection.isCaret }
     var caret: Int { selection.head }
+    var caretAffinity: Affinity { selection.affinity }
     var textLength: Int { (text as NSString).length }
 
     // MARK: - Caret
@@ -489,11 +490,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             let c = ns.character(at: pos)
             if (0xDC00...0xDFFF).contains(c) { pos += (delta > 0 ? 1 : -1) }
         }
-        // Landing on a soft-wrap boundary while moving left means we came from
-        // the wrapped line, so render at the end of the previous line.
-        let affinity: Affinity =
-            (delta < 0 && isSoftWrapBoundary(pos)) ? .upstream : .downstream
-        setCaret(pos, extending: extending, affinity: affinity)
+        setCaret(pos, extending: extending)
     }
 
     /// True when `pos` is the start of a visual line that continues the

@@ -41,11 +41,15 @@ struct vellumTests {
         view.execute(.moveLeft(extending: false))
         #expect(view.caret == 3)
 
-        // Arrowing left out of line 2 lands on the boundary upstream, so it
-        // never needs a second press at the same offset.
+        // Arrowing left out of line 2 stops at the start of line 2, then at
+        // the end of line 1 (the flip), then crosses the hyphen.
         view.setCaret(5, affinity: .downstream)
         view.execute(.moveLeft(extending: false))
         #expect(view.caret == 4)
+        #expect(view.caretAffinity == .downstream)
+        view.execute(.moveLeft(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .upstream)
         view.execute(.moveLeft(extending: false))
         #expect(view.caret == 3)
     }
@@ -55,6 +59,17 @@ struct vellumTests {
         view.setCaret(4, affinity: .downstream)
         view.execute(.moveLeft(extending: false))
         #expect(view.caret == 3)
+    }
+
+    @Test @MainActor func moveLeftWithinWrappedLineLandsAtItsStart() {
+        // "aaaaaa" in a 4.5-column view wraps as "aaaa" / "aa"; offset 4 is
+        // the soft-wrap boundary. Left from inside line 2 lands at the start
+        // of line 2 (downstream), not at the end of line 1.
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        view.setCaret(5, affinity: .downstream)
+        view.execute(.moveLeft(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .downstream)
     }
 
     /// Lay out `text` in a view `columns` characters wide (monospace).
