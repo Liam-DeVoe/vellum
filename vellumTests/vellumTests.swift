@@ -72,7 +72,129 @@ struct vellumTests {
         #expect(view.caretAffinity == .downstream)
     }
 
-    /// Lay out `text` in a view `columns` characters wide (monospace).
+    @Test @MainActor func moveRightAtSoftWrapBoundaryFlipsToNextLineFirst() {
+        // Caret rendered at the end of line 1 (upstream): the first right
+        // press flips to the start of line 2 without moving, the second
+        // crosses a character.
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        view.setCaret(4, affinity: .upstream)
+        view.execute(.moveRight(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .downstream)
+        view.execute(.moveRight(extending: false))
+        #expect(view.caret == 5)
+    }
+
+    @Test @MainActor func softWrapBoundaryTraversalIsSymmetric() {
+        // Crossing the boundary visits both visual positions in both
+        // directions, and left/right sequences are exact inverses.
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        view.setCaret(3, affinity: .downstream)
+
+        view.execute(.moveRight(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .upstream)  // end of line 1
+        view.execute(.moveRight(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .downstream)  // start of line 2
+        view.execute(.moveRight(extending: false))
+        #expect(view.caret == 5)
+
+        view.execute(.moveLeft(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .downstream)
+        view.execute(.moveLeft(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .upstream)
+        view.execute(.moveLeft(extending: false))
+        #expect(view.caret == 3)
+    }
+
+    @Test @MainActor func moveRightAtHardNewlineDoesNotStopAtLineEnd() {
+        // A hard newline is one caret position per offset: right from before
+        // the newline goes straight to the start of the next line.
+        let view = makeEditor(text: "aaa\nbbb", columns: 6.5)
+        view.setCaret(3, affinity: .downstream)
+        view.execute(.moveRight(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .downstream)
+    }
+
+    @Test @MainActor func extendingSelectionDoesNotFlipAtBoundary() {
+        // Shift-arrow always moves the head by a character; the boundary's
+        // second visual position is skipped so every press changes the
+        // selection.
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        view.setCaret(4, affinity: .downstream)
+        view.execute(.moveLeft(extending: true))
+        #expect(view.selectionRange == NSRange(location: 3, length: 1))
+
+        view.setCaret(4, affinity: .upstream)
+        view.execute(.moveRight(extending: true))
+        #expect(view.selectionRange == NSRange(location: 4, length: 1))
+    }
+
+    @Test @MainActor func plainArrowCollapsesSelectionToItsEdge() {
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        view.setSelection(NSRange(location: 4, length: 1))
+        view.execute(.moveLeft(extending: false))
+        #expect(!view.hasSelection)
+        #expect(view.caret == 4)
+
+        view.setSelection(NSRange(location: 4, length: 1))
+        view.execute(.moveRight(extending: false))
+        #expect(!view.hasSelection)
+        #expect(view.caret == 5)
+    }
+
+    @Test @MainActor func lineEndAndLineStartCommandsAtSoftWrap() {
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        // ⌘→ on the wrapped line's first half ends at the boundary, rendered
+        // at the end of line 1.
+        view.setCaret(0, affinity: .downstream)
+        view.execute(.moveToLineEnd(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .upstream)
+        // ⌘← from inside line 2 goes to the boundary, rendered at the start
+        // of line 2.
+        view.setCaret(5, affinity: .downstream)
+        view.execute(.moveToLineStart(extending: false))
+        #expect(view.caret == 4)
+        #expect(view.caretAffinity == .downstream)
+    }
+
+    @Test @MainActor func lineEndCommandAtHardNewlineStopsBeforeNewline() {
+        let view = makeEditor(text: "aaa\nbbb", columns: 6.5)
+        view.setCaret(0, affinity: .downstream)
+        view.execute(.moveToLineEnd(extending: false))
+        #expect(view.caret == 3)
+        #expect(view.caretAffinity == .downstream)
+    }
+
+    @Test @MainActor func verticalMovementRespectsAffinityAtSoftWrap() {
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        // Up from column 1 of line 2 goes to column 1 of line 1.
+        view.setCaret(5, affinity: .downstream)
+        view.execute(.moveUp(extending: false))
+        #expect(view.caret == 1)
+        // Down from the end of line 1 (upstream) goes past the end of the
+        // shorter line 2.
+        view.setCaret(4, affinity: .upstream)
+        view.execute(.moveDown(extending: false))
+        #expect(view.caret == 6)
+    }
+
+    @Test @MainActor func horizontalMovementClampsAtDocumentEdges() {
+        let view = makeEditor(text: "aaaaaa", columns: 4.5)
+        view.setCaret(0, affinity: .downstream)
+        view.execute(.moveLeft(extending: false))
+        #expect(view.caret == 0)
+        view.setCaret(6, affinity: .downstream)
+        view.execute(.moveRight(extending: false))
+        #expect(view.caret == 6)
+    }
+
+    /// Lay out `text` in a view `columns` columns wide (monospace).
     @MainActor
     private func makeLayout(text: String, columns: CGFloat) -> TextLayout {
         let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)

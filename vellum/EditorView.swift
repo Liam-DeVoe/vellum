@@ -475,14 +475,21 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             setCaret(delta > 0 ? selection.high : selection.low)
             return
         }
-        // A caret at the start of a soft-wrapped line (downstream) moves left
-        // to the end of the previous visual line (upstream) — same offset —
-        // before it starts crossing characters.
-        if delta < 0 && !extending && selection.affinity == .downstream
-            && isSoftWrapBoundary(selection.head)
-        {
-            setCaret(selection.head, affinity: .upstream)
-            return
+        // A soft-wrap boundary is two visual caret positions at one offset:
+        // the end of the wrapped line (upstream) and the start of the next
+        // (downstream). Arrowing across the boundary visits both — the caret
+        // flips between them before it crosses a character — so left/right
+        // sequences are exact inverses. Shift-extension skips the flip: every
+        // press should change the selection.
+        if !extending && isSoftWrapBoundary(selection.head) {
+            if delta < 0 && selection.affinity == .downstream {
+                setCaret(selection.head, affinity: .upstream)
+                return
+            }
+            if delta > 0 && selection.affinity == .upstream {
+                setCaret(selection.head, affinity: .downstream)
+                return
+            }
         }
         let ns = text as NSString
         var pos = selection.head + delta
@@ -490,7 +497,12 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             let c = ns.character(at: pos)
             if (0xDC00...0xDFFF).contains(c) { pos += (delta > 0 ? 1 : -1) }
         }
-        setCaret(pos, extending: extending)
+        // Arriving at the boundary stops at the near visual position first:
+        // moving right, the end of the wrapped line; moving left, the start
+        // of the next (setCaret's downstream default).
+        let affinity: Affinity =
+            (delta > 0 && isSoftWrapBoundary(pos)) ? .upstream : .downstream
+        setCaret(pos, extending: extending, affinity: affinity)
     }
 
     /// True when `pos` is the start of a visual line that continues the
