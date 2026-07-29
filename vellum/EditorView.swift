@@ -474,13 +474,35 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             setCaret(delta > 0 ? selection.high : selection.low)
             return
         }
+        // A caret at the start of a soft-wrapped line (downstream) moves left
+        // to the end of the previous visual line (upstream) — same offset —
+        // before it starts crossing characters.
+        if delta < 0 && !extending && selection.affinity == .downstream
+            && isSoftWrapBoundary(selection.head)
+        {
+            setCaret(selection.head, affinity: .upstream)
+            return
+        }
         let ns = text as NSString
         var pos = selection.head + delta
         if pos > 0 && pos < ns.length {
             let c = ns.character(at: pos)
             if (0xDC00...0xDFFF).contains(c) { pos += (delta > 0 ? 1 : -1) }
         }
-        setCaret(pos, extending: extending)
+        // Landing on a soft-wrap boundary while moving left means we came from
+        // the wrapped line, so render at the end of the previous line.
+        let affinity: Affinity =
+            (delta < 0 && isSoftWrapBoundary(pos)) ? .upstream : .downstream
+        setCaret(pos, extending: extending, affinity: affinity)
+    }
+
+    /// True when `pos` is the start of a visual line that continues the
+    /// previous one (a soft wrap, not a hard newline).
+    private func isSoftWrapBoundary(_ pos: Int) -> Bool {
+        let lay = currentLayout
+        let idx = lay.lineIndex(forCharIndex: pos, affinity: .downstream)
+        return idx > 0 && lay.lines[idx].range.location == pos
+            && lay.lines[idx - 1].endsInSoftWrap
     }
 
     private func moveHorizontalByWord(_ delta: Int, extending: Bool) {
@@ -523,12 +545,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
                 var p = max(target.range.location, min(tLineEnd, raw))
                 let isLast = targetIdx == lay.lines.count - 1
                 if !isLast && p == tLineEnd && target.range.length > 0 {
-                    let lastChar = (text as NSString).character(at: tLineEnd - 1)
-                    if lastChar == 0x0A || lastChar == 0x0D {
-                        p -= 1
-                    } else {
-                        newAffinity = .upstream
-                    }
+                    if target.endsInSoftWrap { newAffinity = .upstream } else { p -= 1 }
                 }
                 newPos = p
             }
@@ -564,8 +581,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         var pos = lineEnd
         var aff: Affinity = .downstream
         if !isLast && line.range.length > 0 {
-            let lastChar = (text as NSString).character(at: lineEnd - 1)
-            if lastChar == 0x0A || lastChar == 0x0D { pos = lineEnd - 1 } else { aff = .upstream }
+            if line.endsInSoftWrap { aff = .upstream } else { pos = lineEnd - 1 }
         }
         setCaret(pos, extending: extending, affinity: aff)
     }
@@ -977,16 +993,14 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         guard !lay.lines.isEmpty else { return (0, .downstream) }
         let lineIdx = lay.lineIndex(forY: point.y)
         let line = lay.lines[lineIdx]
+        let lineEnd = line.range.location + line.range.length
         let xInLine = point.x - horizontalPadding
         let raw = CTLineGetStringIndexForPosition(line.line, CGPoint(x: xInLine, y: 0))
-        if raw == kCFNotFound { return (line.range.location + line.range.length, .upstream) }
-        let lineEnd = line.range.location + line.range.length
-        var p = max(line.range.location, min(lineEnd, raw))
+        var p = raw == kCFNotFound ? lineEnd : max(line.range.location, min(lineEnd, raw))
         var aff: Affinity = .downstream
         let isLast = lineIdx == lay.lines.count - 1
         if !isLast && p == lineEnd && line.range.length > 0 {
-            let lastChar = (text as NSString).character(at: lineEnd - 1)
-            if lastChar == 0x0A || lastChar == 0x0D { p -= 1 } else { aff = .upstream }
+            if line.endsInSoftWrap { aff = .upstream } else { p -= 1 }
         }
         return (p, aff)
     }

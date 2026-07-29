@@ -8,6 +8,10 @@ struct LayoutLine {
     /// UTF-16 range of source text this line covers. For a hard-wrapped line,
     /// `range.length` includes the trailing newline character.
     let range: NSRange
+    /// True when this line was broken by width rather than a hard newline, so
+    /// the offset at its end is a soft-wrap boundary: the same offset is also
+    /// the start of the next line, and only affinity distinguishes the two.
+    let endsInSoftWrap: Bool
     let baselineY: CGFloat
     let ascent: CGFloat
     let descent: CGFloat
@@ -31,12 +35,13 @@ struct TextLayout {
             let end = line.range.location + line.range.length
             if charIndex < end {
                 // Upstream affinity at a soft-wrap boundary: the previous line
-                // ended at exactly this position with no hard newline, so the
-                // caret should render at its end rather than at our start.
-                if affinity == .upstream, i > 0, charIndex == line.range.location {
-                    let prev = lines[i - 1]
-                    let prevEnd = prev.range.location + prev.range.length
-                    if prevEnd == charIndex { return i - 1 }
+                // soft-wrapped at exactly this position, so the caret should
+                // render at its end rather than at our start. At a hard line
+                // start (or anywhere else unambiguous) affinity is ignored.
+                if affinity == .upstream, i > 0, charIndex == line.range.location,
+                    lines[i - 1].endsInSoftWrap
+                {
+                    return i - 1
                 }
                 return i
             }
@@ -87,12 +92,13 @@ func layoutText(
 
     var lines: [LayoutLine] = []
 
-    func appendLine(_ ctLine: CTLine, range: NSRange) {
+    func appendLine(_ ctLine: CTLine, range: NSRange, endsInSoftWrap: Bool = false) {
         let baselineY = firstBaseline + CGFloat(lines.count) * lineHeight
         lines.append(
             LayoutLine(
                 line: ctLine,
                 range: range,
+                endsInSoftWrap: endsInSoftWrap,
                 baselineY: baselineY,
                 ascent: ascent,
                 descent: descent,
@@ -118,7 +124,13 @@ func layoutText(
         // SuggestLineBreak always advances at least one character.
         guard count > 0 else { break }
         let ctLine = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
-        appendLine(ctLine, range: NSRange(location: start, length: count))
+        let last = ns.character(at: start + count - 1)
+        let endsInHardBreak = last == 0x0A || last == 0x0D
+        appendLine(
+            ctLine,
+            range: NSRange(location: start, length: count),
+            endsInSoftWrap: start + count < length && !endsInHardBreak
+        )
         start += count
     }
 
