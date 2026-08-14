@@ -164,9 +164,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         findBarVisible = true
         findBar.isReplaceVisible = replace
         layoutContent()
-        let prefill =
-            editor.hasSelection
-            ? (editor.text as NSString).substring(with: editor.selectionRange) : nil
+        let prefill = editor.hasSelection ? editor.selectedText : nil
         findBar.focusFindField(prefill: prefill)
     }
 

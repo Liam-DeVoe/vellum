@@ -18,7 +18,7 @@ private func isWordChar(_ c: unichar) -> Bool {
 /// Option+← (direction=-1) at `index`. Mac semantics: skip any leading non-word
 /// characters in the direction of motion, then jump over the run of word
 /// characters.
-func wordBoundary(in text: NSString, from index: Int, direction: Int) -> Int {
+func wordBoundary(in text: TextStorage, from index: Int, direction: Int) -> Int {
     let n = text.length
     if direction > 0 {
         var i = index
@@ -36,7 +36,7 @@ func wordBoundary(in text: NSString, from index: Int, direction: Int) -> Int {
 /// Range of the word at or adjacent to `index`. Used for double-click selection.
 /// Falls back to the run of non-whitespace non-word characters (e.g. a string of
 /// punctuation) or a single character when `index` doesn't sit near a word.
-func wordRange(in text: NSString, at index: Int) -> NSRange {
+func wordRange(in text: TextStorage, at index: Int) -> NSRange {
     let n = text.length
     guard n > 0 else { return NSRange(location: 0, length: 0) }
     let i = max(0, min(n, index))

@@ -194,30 +194,22 @@ struct vellumTests {
         #expect(view.caret == 6)
     }
 
-    /// Lay out `text` in a view `columns` columns wide (monospace).
-    @MainActor
-    private func makeLayout(text: String, columns: CGFloat) -> TextLayout {
-        let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
-        let advance = ("a" as NSString).size(withAttributes: [.font: font]).width
-        return layoutText(text, font: font, width: advance * columns, topInset: 0, bottomInset: 0)
-    }
-
     @Test @MainActor func upstreamAffinityResolvesSoftWrapBoundaryOnly() {
         // "aaa-bbbb" wraps after the hyphen; offset 4 is the soft boundary.
-        let soft = makeLayout(text: "aaa-bbbb", columns: 6.5)
-        #expect(soft.lines.count == 2)
-        #expect(soft.lines[0].endsInSoftWrap)
-        #expect(!soft.lines[1].endsInSoftWrap)
-        #expect(soft.lineIndex(forCharIndex: 4, affinity: .downstream) == 1)
-        #expect(soft.lineIndex(forCharIndex: 4, affinity: .upstream) == 0)
+        let soft = LayoutFixture.engine(text: "aaa-bbbb", columns: 6.5)
+        #expect(soft.visualLineCount == 2)
+        #expect(soft.visualLine(at: 0).endsInSoftWrap)
+        #expect(!soft.visualLine(at: 1).endsInSoftWrap)
+        #expect(soft.visualIndex(forCharIndex: 4, affinity: .downstream) == 1)
+        #expect(soft.visualIndex(forCharIndex: 4, affinity: .upstream) == 0)
 
         // At a hard newline the same offset is unambiguous: upstream affinity
         // must be ignored, not render the caret on the previous line.
-        let hard = makeLayout(text: "aaa\nbbb", columns: 6.5)
-        #expect(hard.lines.count == 2)
-        #expect(!hard.lines[0].endsInSoftWrap)
-        #expect(hard.lineIndex(forCharIndex: 4, affinity: .downstream) == 1)
-        #expect(hard.lineIndex(forCharIndex: 4, affinity: .upstream) == 1)
+        let hard = LayoutFixture.engine(text: "aaa\nbbb", columns: 6.5)
+        #expect(hard.visualLineCount == 2)
+        #expect(!hard.visualLine(at: 0).endsInSoftWrap)
+        #expect(hard.visualIndex(forCharIndex: 4, affinity: .downstream) == 1)
+        #expect(hard.visualIndex(forCharIndex: 4, affinity: .upstream) == 1)
     }
 
 }

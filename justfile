@@ -47,6 +47,17 @@ deploy:
 test:
     {{xcb}} -destination "platform=macOS" test
 
+# Performance harness. Compiled straight from the app sources so it cannot drift
+# from what ships. `just bench --huge` adds million-line corpora;
+# `just bench --file path/to/file.txt` measures a real document.
+bench *args:
+    @mkdir -p {{ddata}}/bench
+    @srcs=$(ls vellum/*.swift | grep -v '/main\.swift$'); \
+    swiftc -O -whole-module-optimization -o {{ddata}}/bench/vellum-bench \
+        $srcs Benchmarks/main.swift \
+        -framework AppKit -framework CoreText
+    @{{ddata}}/bench/vellum-bench {{args}}
+
 clean:
     rm -rf {{ddata}}
 

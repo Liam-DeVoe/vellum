@@ -1,0 +1,461 @@
+import AppKit
+import CoreText
+
+/// One row of text on screen.
+///
+/// `range` covers the terminator on a logical line's last segment, matching how
+/// selection fills to the end of a line. `contentRange` is the part that
+/// actually has glyphs, and is what the row's `CTLine` is built from.
+struct VisualLine {
+    let visualIndex: Int
+    let logicalLine: Int
+    let segment: Int
+    let range: NSRange
+    let contentRange: NSRange
+    let endsInSoftWrap: Bool
+    let topY: CGFloat
+    let baselineY: CGFloat
+    let height: CGFloat
+}
+
+/// Turns the document into rows on demand.
+///
+/// The whole point is that nothing here is proportional to document size on a
+/// per-frame or per-keystroke basis. Wrap positions are held for every logical
+/// line, but computing them normally costs a scan rather than a typesetting
+/// pass, and `CTLine` objects — by far the expensive part — are built only for
+/// rows someone actually asks about, then cached.
+final class TextLayoutEngine {
+
+    let storage: TextStorage
+    private let wrap: WrapIndex
+
+    var font: NSFont {
+        didSet {
+            guard font != oldValue else { return }
+            refreshFontMetrics()
+            remeasureAll()
+        }
+    }
+
+    var tabWidthInSpaces: Int {
+        didSet {
+            guard tabWidthInSpaces != oldValue else { return }
+            refreshFontMetrics()
+            remeasureAll()
+        }
+    }
+
+    /// Width available for text. Lines longer than this soft-wrap.
+    var wrapWidth: CGFloat {
+        didSet {
+            guard wrapWidth != oldValue else { return }
+            remeasureAll()
+        }
+    }
+
+    var topInset: CGFloat
+    var bottomInset: CGFloat
+
+    private(set) var lineHeight: CGFloat = 0
+    private(set) var ascent: CGFloat = 0
+    private(set) var descent: CGFloat = 0
+    private(set) var leading: CGFloat = 0
+
+    private var attributes: [NSAttributedString.Key: Any] = [:]
+
+    /// Exact per-character advance, when the font is fixed-pitch and every
+    /// printable ASCII glyph really is the same width. Lets an all-ASCII line's
+    /// width be a multiplication instead of a typesetting pass.
+    private var uniformASCIIAdvance: CGFloat?
+    /// Upper bound on the advance of any single UTF-16 unit, used to prove a
+    /// line fits without measuring it.
+    private var maxAdvance: CGFloat = 0
+
+    private var ctLineCache: [Int: CTLine] = [:]
+    /// Wrapped lines need a typesetter shared across their segments. Rows are
+    /// drawn in order, so remembering just the last one is enough.
+    private var memoTypesetterLine: Int = -1
+    private var memoTypesetter: CTTypesetter?
+
+    init(
+        storage: TextStorage,
+        font: NSFont,
+        wrapWidth: CGFloat,
+        tabWidthInSpaces: Int = 4,
+        topInset: CGFloat = 0,
+        bottomInset: CGFloat = 0
+    ) {
+        self.storage = storage
+        self.font = font
+        self.wrapWidth = wrapWidth
+        self.tabWidthInSpaces = tabWidthInSpaces
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+        self.wrap = WrapIndex(lineCount: storage.lineCount)
+        refreshFontMetrics()
+        remeasureAll()
+    }
+
+    // MARK: - Document geometry
+
+    var visualLineCount: Int { wrap.totalVisualLines }
+
+    var totalHeight: CGFloat {
+        topInset + CGFloat(visualLineCount) * lineHeight + bottomInset
+    }
+
+    /// Rows intersecting `rect`. Constant time — uniform line height means this
+    /// is division, not a search.
+    func visualRange(intersecting rect: CGRect) -> Range<Int> {
+        let count = visualLineCount
+        guard count > 0, lineHeight > 0 else { return 0..<0 }
+        let first = Int(floor((rect.minY - topInset) / lineHeight))
+        let last = Int(ceil((rect.maxY - topInset) / lineHeight))
+        let lo = max(0, min(count, first))
+        let hi = max(lo, min(count, last + 1))
+        return lo..<hi
+    }
+
+    func visualIndex(forY y: CGFloat) -> Int {
+        let count = visualLineCount
+        guard count > 0, lineHeight > 0 else { return 0 }
+        let raw = Int(floor((y - topInset) / lineHeight))
+        return max(0, min(count - 1, raw))
+    }
+
+    // MARK: - Row lookup
+
+    func visualLine(at index: Int) -> VisualLine {
+        let count = max(1, visualLineCount)
+        let v = max(0, min(count - 1, index))
+        let (line, segment) = wrap.locate(visual: v)
+        let lineRange = storage.lineRange(line)
+        let content = contentRange(ofLine: line, lineRange: lineRange)
+        let starts = wrap.segmentStarts(ofLine: line)
+        let segmentCount = starts.count
+
+        let relStart = starts[segment]
+        let isLastSegment = segment == segmentCount - 1
+        let relContentEnd = isLastSegment ? content.length : starts[segment + 1]
+        let relRangeEnd = isLastSegment ? lineRange.length : starts[segment + 1]
+
+        let top = topInset + CGFloat(v) * lineHeight
+        return VisualLine(
+            visualIndex: v,
+            logicalLine: line,
+            segment: segment,
+            range: NSRange(
+                location: lineRange.location + relStart,
+                length: max(0, relRangeEnd - relStart)
+            ),
+            contentRange: NSRange(
+                location: lineRange.location + relStart,
+                length: max(0, relContentEnd - relStart)
+            ),
+            endsInSoftWrap: !isLastSegment,
+            topY: top,
+            baselineY: top + ascent,
+            height: lineHeight
+        )
+    }
+
+    /// Row showing `charIndex`. At a soft-wrap boundary one offset sits at both
+    /// the end of a row and the start of the next, and `affinity` picks.
+    func visualIndex(forCharIndex charIndex: Int, affinity: Affinity = .downstream) -> Int {
+        let clamped = max(0, min(storage.length, charIndex))
+        let line = storage.lineIndex(containing: clamped)
+        let relative = clamped - storage.lineStarts[line]
+        let starts = wrap.segmentStarts(ofLine: line)
+
+        var segment = starts.count - 1
+        while segment > 0 && starts[segment] > relative { segment -= 1 }
+        if affinity == .upstream && segment > 0 && starts[segment] == relative { segment -= 1 }
+
+        return wrap.firstVisualLine(ofLine: line) + segment
+    }
+
+    /// True when `offset` is the start of a row that continues the row above it,
+    /// rather than the start of a fresh logical line.
+    func isSoftWrapBoundary(_ offset: Int) -> Bool {
+        let clamped = max(0, min(storage.length, offset))
+        let line = storage.lineIndex(containing: clamped)
+        guard wrap.segmentCount(ofLine: line) > 1 else { return false }
+        let relative = clamped - storage.lineStarts[line]
+        guard relative > 0 else { return false }
+        return wrap.segmentStarts(ofLine: line).contains(relative)
+    }
+
+    // MARK: - Text geometry within a row
+
+    func ctLine(at visualIndex: Int) -> CTLine {
+        if let cached = ctLineCache[visualIndex] { return cached }
+        let row = visualLine(at: visualIndex)
+        let built = buildCTLine(for: row)
+        // Scrolling a long way would otherwise let this grow without bound.
+        if ctLineCache.count > 512 { ctLineCache.removeAll(keepingCapacity: true) }
+        ctLineCache[visualIndex] = built
+        return built
+    }
+
+    /// Horizontal offset of `charIndex` within its row, in row-local coordinates.
+    /// Offsets outside the row clamp to its ends.
+    func xOffset(ofCharIndex charIndex: Int, inRow row: VisualLine) -> CGFloat {
+        let lineStart = storage.lineStarts[row.logicalLine]
+        let contentEnd = row.contentRange.location + row.contentRange.length
+        let clamped = max(row.contentRange.location, min(contentEnd, charIndex))
+        return CTLineGetOffsetForStringIndex(
+            ctLine(at: row.visualIndex),
+            clamped - lineStart,
+            nil
+        )
+    }
+
+    /// Width of the glyphs on a row.
+    func width(ofRow row: VisualLine) -> CGFloat {
+        CGFloat(CTLineGetTypographicBounds(ctLine(at: row.visualIndex), nil, nil, nil))
+    }
+
+    /// Character offset nearest `x` on a row, clamped to the row's own range.
+    func charIndex(atX x: CGFloat, inRow row: VisualLine) -> Int {
+        let lineStart = storage.lineStarts[row.logicalLine]
+        let raw = CTLineGetStringIndexForPosition(
+            ctLine(at: row.visualIndex),
+            CGPoint(x: x, y: 0)
+        )
+        let contentEnd = row.contentRange.location + row.contentRange.length
+        if raw == kCFNotFound { return contentEnd }
+        return max(row.contentRange.location, min(contentEnd, lineStart + raw))
+    }
+
+    // MARK: - Change notification
+
+    /// Re-derives layout for just the lines an edit touched.
+    func applyEdit(_ result: TextStorage.ReplaceResult) {
+        wrap.spliceLines(
+            at: result.firstLine,
+            removing: result.oldLineCount,
+            inserting: result.newLineCount
+        )
+        for line in result.firstLine..<(result.firstLine + result.newLineCount) {
+            measure(line: line)
+        }
+        invalidateCTLineCache()
+    }
+
+    /// Full reset, for a newly loaded document.
+    func reloaded() {
+        remeasureAll()
+    }
+
+    private func invalidateCTLineCache() {
+        ctLineCache.removeAll(keepingCapacity: true)
+        memoTypesetterLine = -1
+        memoTypesetter = nil
+    }
+
+    // MARK: - Wrap measurement
+
+    private func remeasureAll() {
+        wrap.resetAllUnwrapped(lineCount: storage.lineCount)
+        invalidateCTLineCache()
+        guard wrapWidth > 0 else { return }
+        for line in 0..<storage.lineCount { measure(line: line) }
+    }
+
+    private func measure(line: Int) {
+        guard wrapWidth > 0 else { return }
+        let content = contentRange(ofLine: line)
+        guard content.length > 0 else {
+            wrap.setSegments(ofLine: line, relativeStarts: [])
+            return
+        }
+        if let advance = uniformASCIIAdvance, isPlainASCII(content) {
+            if CGFloat(content.length) * advance <= wrapWidth {
+                wrap.setSegments(ofLine: line, relativeStarts: [])
+            } else {
+                wrap.setSegments(
+                    ofLine: line,
+                    relativeStarts: arithmeticBreaks(content, advance: advance)
+                )
+            }
+            return
+        }
+        if CGFloat(content.length) * maxAdvance <= wrapWidth {
+            wrap.setSegments(ofLine: line, relativeStarts: [])
+            return
+        }
+        wrap.setSegments(ofLine: line, relativeStarts: typesetBreaks(content))
+    }
+
+    /// Wrap positions for a fixed-pitch line of plain ASCII, worked out by
+    /// arithmetic instead of typesetting.
+    ///
+    /// Every glyph on such a line is the same width, so the column a row can
+    /// reach is a division. Breaks go after the last space or hyphen within
+    /// reach and mid-word when there isn't one, and trailing spaces hang past
+    /// the margin rather than opening the next row. Typesetting each line
+    /// instead costs around 40µs, which is the difference between opening a
+    /// large wrapped document instantly and waiting most of a second for it.
+    private func arithmeticBreaks(_ content: NSRange, advance: CGFloat) -> [Int] {
+        // The epsilon keeps a width that is an exact multiple of the advance
+        // from landing just under the integer and wrapping a column early.
+        let columns = max(1, Int(wrapWidth / advance + 1e-9))
+        guard content.length > columns else { return [] }
+
+        var starts: [Int] = []
+        storage.units.withUnsafeBufferPointer { buf in
+            let base = content.location
+            let end = base + content.length
+            var rowStart = base
+            while end - rowStart > columns {
+                let limit = rowStart + columns
+                var chosen = -1
+                var i = limit
+                while i > rowStart {
+                    let c = buf[i - 1]
+                    if c == 0x20 || c == 0x2D {
+                        chosen = i
+                        break
+                    }
+                    i -= 1
+                }
+                if chosen < 0 { chosen = limit }
+                while chosen < end && buf[chosen] == 0x20 { chosen += 1 }
+                if chosen >= end { break }
+                starts.append(chosen - base)
+                rowStart = chosen
+            }
+        }
+        return starts
+    }
+
+    /// Wrap positions from CoreText, for lines that can't be ruled out cheaply.
+    private func typesetBreaks(_ content: NSRange) -> [Int] {
+        let text = storage.substring(content)
+        let attributed = NSAttributedString(string: text, attributes: attributes)
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed)
+        let length = (text as NSString).length
+        var starts: [Int] = []
+        var position = 0
+        while position < length {
+            let count = CTTypesetterSuggestLineBreak(typesetter, position, Double(wrapWidth))
+            guard count > 0 else { break }
+            position += count
+            if position < length { starts.append(position) }
+        }
+        return starts
+    }
+
+    private func isPlainASCII(_ range: NSRange) -> Bool {
+        var simple = true
+        storage.units.withUnsafeBufferPointer { buf in
+            var i = range.location
+            let end = range.location + range.length
+            while i < end {
+                let c = buf[i]
+                // Tabs advance to a stop rather than by a fixed amount, so they
+                // don't get the multiplication shortcut.
+                if c < 0x20 || c > 0x7E {
+                    simple = false
+                    return
+                }
+                i += 1
+            }
+        }
+        return simple
+    }
+
+    /// The line without its terminator.
+    private func contentRange(ofLine line: Int) -> NSRange {
+        contentRange(ofLine: line, lineRange: storage.lineRange(line))
+    }
+
+    private func contentRange(ofLine line: Int, lineRange: NSRange) -> NSRange {
+        var length = lineRange.length
+        let end = lineRange.location + lineRange.length
+        if length > 0 {
+            let last = storage.character(at: end - 1)
+            if last == 0x0A {
+                length -= 1
+                if length > 0 && storage.character(at: end - 2) == 0x0D { length -= 1 }
+            } else if last == 0x0D {
+                length -= 1
+            }
+        }
+        return NSRange(location: lineRange.location, length: length)
+    }
+
+    // MARK: - CTLine construction
+
+    private func buildCTLine(for row: VisualLine) -> CTLine {
+        let lineStart = storage.lineStarts[row.logicalLine]
+        if wrap.segmentCount(ofLine: row.logicalLine) == 1 {
+            let text = storage.substring(row.contentRange)
+            return CTLineCreateWithAttributedString(
+                NSAttributedString(string: text, attributes: attributes)
+            )
+        }
+        let typesetter = typesetter(forLogicalLine: row.logicalLine)
+        return CTTypesetterCreateLine(
+            typesetter,
+            CFRange(
+                location: row.contentRange.location - lineStart,
+                length: row.contentRange.length
+            )
+        )
+    }
+
+    private func typesetter(forLogicalLine line: Int) -> CTTypesetter {
+        if memoTypesetterLine == line, let existing = memoTypesetter { return existing }
+        let text = storage.substring(contentRange(ofLine: line))
+        let created = CTTypesetterCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: attributes)
+        )
+        memoTypesetterLine = line
+        memoTypesetter = created
+        return created
+    }
+
+    // MARK: - Font metrics
+
+    private func refreshFontMetrics() {
+        ascent = font.ascender
+        descent = -font.descender
+        leading = font.leading
+        lineHeight = ascent + descent + leading
+
+        // Core Text's default tab stops sit at 28pt — ~3.33 character widths in a
+        // 14pt monospace font, which is neither a whole number of characters nor
+        // what most editors do. Replace them with a single repeating tab interval
+        // sized to `tabWidthInSpaces` space advances so a tab is exactly N columns.
+        let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = CGFloat(max(1, tabWidthInSpaces)) * spaceWidth
+        attributes = [
+            .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph,
+        ]
+
+        let ctFont = font as CTFont
+        var characters = Array(UniChar(0x20)...UniChar(0x7E))
+        var glyphs = [CGGlyph](repeating: 0, count: characters.count)
+        var advances = [CGSize](repeating: .zero, count: characters.count)
+        let mapped = CTFontGetGlyphsForCharacters(
+            ctFont,
+            &characters,
+            &glyphs,
+            characters.count
+        )
+        CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &glyphs, &advances, glyphs.count)
+
+        let asciiMax = advances.map(\.width).max() ?? 0
+        // Only trust a single advance when the font claims fixed pitch and every
+        // printable ASCII glyph agrees. Anything else could kern.
+        let asciiUniform =
+            mapped && font.isFixedPitch
+            && advances.allSatisfy { abs($0.width - advances[0].width) < 0.001 }
+        uniformASCIIAdvance = asciiUniform ? advances[0].width : nil
+        maxAdvance = max(asciiMax, font.maximumAdvancement.width, paragraph.defaultTabInterval)
+    }
+}

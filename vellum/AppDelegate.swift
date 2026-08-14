@@ -5,8 +5,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [EditorWindowController] = []
     private var untitledCount = 0
 
+    /// True when the app was launched only to host the unit test bundle.
+    ///
+    /// The tests run inside the real app (`TEST_HOST` in the project settings),
+    /// so without this a test run opens a document window and takes over the
+    /// keyboard on whatever machine it's running on. UI tests drive the app for
+    /// real and are deliberately excluded — they set their own launch
+    /// environment rather than this variable.
+    private var isHostingUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
+        guard !isHostingUnitTests else { return }
         // If launched by opening a file (Finder double-click, drag-to-dock, etc.),
         // `application(_:open:)` supplies the window(s). Only fall back to a blank
         // untitled document when nothing was opened. Deferred a runloop turn so any

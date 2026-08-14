@@ -5,16 +5,28 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - State
 
-    private(set) var text: String = ""
+    private let storage = TextStorage()
     private var selection: Selection = .zero
 
     var font: NSFont =
         NSFont(name: "Monaco", size: 14) ?? .monospacedSystemFont(ofSize: 14, weight: .regular)
-    { didSet { invalidateLayout() } }
+    {
+        didSet {
+            guard font != oldValue else { return }
+            engine.font = font
+            layoutDidChange()
+        }
+    }
 
     /// Visual width of a `\t`, measured in space-character advances. A tab
     /// renders to the next multiple of this width (elastic tab stops).
-    var tabWidthInSpaces: Int = 4 { didSet { invalidateLayout() } }
+    var tabWidthInSpaces: Int = 4 {
+        didSet {
+            guard tabWidthInSpaces != oldValue else { return }
+            engine.tabWidthInSpaces = tabWidthInSpaces
+            layoutDidChange()
+        }
+    }
 
     /// Map from key chords to editor commands. Mutable so callers can rebind.
     var keyBindings = KeyBindings()
@@ -24,30 +36,20 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     var onChange: (() -> Void)?
 
-    // MARK: - Layout cache
+    // MARK: - Layout
 
-    private var cachedLayout: TextLayout?
-    private var cachedLayoutWidth: CGFloat = -1
+    private lazy var engine = TextLayoutEngine(
+        storage: storage,
+        font: font,
+        wrapWidth: wrapWidth,
+        tabWidthInSpaces: tabWidthInSpaces,
+        topInset: verticalPadding,
+        bottomInset: verticalPadding
+    )
 
-    private var currentLayout: TextLayout {
-        let width = max(1, bounds.width - 2 * horizontalPadding)
-        if let l = cachedLayout, cachedLayoutWidth == width { return l }
-        let l = layoutText(
-            text,
-            font: font,
-            width: width,
-            topInset: verticalPadding,
-            bottomInset: verticalPadding,
-            tabWidthInSpaces: tabWidthInSpaces
-        )
-        cachedLayout = l
-        cachedLayoutWidth = width
-        return l
-    }
+    private var wrapWidth: CGFloat { max(1, bounds.width - 2 * horizontalPadding) }
 
-    private func invalidateLayout() {
-        cachedLayout = nil
-        cachedLayoutWidth = -1
+    private func layoutDidChange() {
         invalidateIntrinsicContentSize()
         syncFrameHeight()
         needsDisplay = true
@@ -61,7 +63,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     private var targetFrameHeight: CGFloat {
-        let needed = currentLayout.totalHeight
+        let needed = engine.totalHeight
         let minHeight = enclosingScrollView?.contentSize.height ?? 0
         return max(needed, minHeight)
     }
@@ -115,21 +117,28 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         let widthChanged = newSize.width != frame.width
         super.setFrameSize(newSize)
         if widthChanged {
-            cachedLayout = nil
-            cachedLayoutWidth = -1
+            engine.wrapWidth = wrapWidth
             invalidateIntrinsicContentSize()
             needsDisplay = true
         }
         syncFrameHeight()
     }
 
-    // MARK: - Public selection accessors
+    // MARK: - Public accessors
 
+    var text: String { storage.string }
     var selectionRange: NSRange { selection.range }
     var hasSelection: Bool { !selection.isCaret }
     var caret: Int { selection.head }
     var caretAffinity: Affinity { selection.affinity }
-    var textLength: Int { (text as NSString).length }
+    var textLength: Int { storage.length }
+
+    /// The selected text. Cheaper than slicing `text`, which materialises the
+    /// whole document.
+    var selectedText: String { storage.substring(selection.range) }
+
+    /// Rows the document occupies once soft wrapping is taken into account.
+    var visualRowCount: Int { engine.visualLineCount }
 
     // MARK: - Caret
 
@@ -200,16 +209,25 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         dirtyRect.fill()
 
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let lay = currentLayout
+
+        // The document view is as tall as the whole document, which for a large
+        // file is millions of points. Everything below is proportional to the
+        // number of rows painted, so clamp to what's actually on screen first.
+        let onscreen = visibleRect
+        let paintRect = onscreen.isEmpty ? dirtyRect : dirtyRect.intersection(onscreen)
+        guard !paintRect.isEmpty else { return }
+
+        let rows = engine.visualRange(intersecting: paintRect)
+        guard !rows.isEmpty else { return }
 
         if !searchMatches.isEmpty {
-            for (i, r) in searchMatches.enumerated() {
+            for i in visibleMatchIndices(rows: rows) {
                 let color: NSColor =
                     (i == currentMatchIndex)
                     ? NSColor.systemOrange.withAlphaComponent(0.55)
                     : NSColor.systemYellow.withAlphaComponent(0.35)
                 color.setFill()
-                for rect in selectionRects(for: r, in: lay) { rect.fill() }
+                for rect in rowRects(for: searchMatches[i], rows: rows) { rect.fill() }
             }
         }
 
@@ -218,17 +236,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
                 (window?.isKeyWindow ?? false)
                 ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor
             selColor.setFill()
-            for rect in selectionRects(for: selection.range, in: lay) { rect.fill() }
+            for rect in rowRects(for: selection.range, rows: rows) { rect.fill() }
         }
 
         ctx.saveGState()
         ctx.textMatrix = .identity
-        for line in lay.lines {
+        for v in rows {
+            let row = engine.visualLine(at: v)
             ctx.saveGState()
-            ctx.translateBy(x: horizontalPadding, y: line.baselineY)
+            ctx.translateBy(x: horizontalPadding, y: row.baselineY)
             ctx.scaleBy(x: 1, y: -1)
             ctx.textPosition = .zero
-            CTLineDraw(line.line, ctx)
+            CTLineDraw(engine.ctLine(at: v), ctx)
             ctx.restoreGState()
         }
         ctx.restoreGState()
@@ -237,36 +256,35 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     private var caretRect: CGRect? {
-        let lay = currentLayout
-        guard !lay.lines.isEmpty else { return nil }
-        let idx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
-        let line = lay.lines[idx]
-        let lineEnd = line.range.location + line.range.length
+        guard engine.visualLineCount > 0 else { return nil }
+        let v = engine.visualIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        let row = engine.visualLine(at: v)
+        let contentEnd = row.contentRange.location + row.contentRange.length
         let x: CGFloat
-        if selection.affinity == .upstream && selection.head == lineEnd {
-            x = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
+        if selection.affinity == .upstream && selection.head == contentEnd {
+            x = engine.width(ofRow: row)
         } else {
-            x = CTLineGetOffsetForStringIndex(line.line, selection.head, nil)
+            x = engine.xOffset(ofCharIndex: selection.head, inRow: row)
         }
-        return CGRect(x: horizontalPadding + x, y: line.topY, width: 2, height: line.height)
+        return CGRect(x: horizontalPadding + x, y: row.topY, width: 2, height: row.height)
     }
 
-    private func selectionRects(for range: NSRange, in lay: TextLayout) -> [CGRect] {
+    /// Fill rectangles for `range`, restricted to the rows being painted.
+    private func rowRects(for range: NSRange, rows: Range<Int>) -> [CGRect] {
         guard range.length > 0 else { return [] }
         let start = range.location
         let end = range.location + range.length
         var rects: [CGRect] = []
-        for line in lay.lines {
-            let lineStart = line.range.location
-            let lineEnd = line.range.location + line.range.length
-            if lineEnd <= start || lineStart > end { continue }
-            if line.range.length == 0 && lineStart == end { continue }
-            let segStart = max(start, lineStart)
-            let segEnd = min(end, lineEnd)
-            let x1 = CTLineGetOffsetForStringIndex(line.line, segStart, nil)
-            var x2 = CTLineGetOffsetForStringIndex(line.line, segEnd, nil)
-            if end > lineEnd {
-                // The selection continues past this line, so its trailing line break is
+        for v in rows {
+            let row = engine.visualLine(at: v)
+            let rowStart = row.range.location
+            let rowEnd = row.range.location + row.range.length
+            if rowEnd <= start || rowStart > end { continue }
+            if row.range.length == 0 && rowStart == end { continue }
+            let x1 = engine.xOffset(ofCharIndex: max(start, rowStart), inRow: row)
+            var x2 = engine.xOffset(ofCharIndex: min(end, rowEnd), inRow: row)
+            if end > rowEnd {
+                // The selection continues past this row, so its trailing line break is
                 // included. Match TextEdit and fill to the right edge of the text container
                 // rather than hugging the text.
                 x2 = max(x2, bounds.width - 2 * horizontalPadding)
@@ -277,32 +295,56 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             // strips) between lines of a multi-line selection.
             let rect = CGRect(
                 x: horizontalPadding + x1,
-                y: line.topY,
+                y: row.topY,
                 width: x2 - x1,
-                height: line.height
+                height: row.height
             )
             rects.append(backingAlignedRect(rect, options: .alignAllEdgesNearest))
         }
         return rects
     }
 
+    /// Indices into `searchMatches` that could show up on the given rows. The
+    /// list is sorted, so this is a binary search rather than a filter — the
+    /// difference between painting a screenful and walking a million matches.
+    private func visibleMatchIndices(rows: Range<Int>) -> Range<Int> {
+        guard !searchMatches.isEmpty, !rows.isEmpty else { return 0..<0 }
+        let firstRow = engine.visualLine(at: rows.lowerBound)
+        let lastRow = engine.visualLine(at: rows.upperBound - 1)
+        let lo = firstRow.range.location
+        let hi = lastRow.range.location + lastRow.range.length
+
+        var a = 0
+        var b = searchMatches.count
+        while a < b {
+            let mid = (a + b) / 2
+            if searchMatches[mid].location + searchMatches[mid].length <= lo {
+                a = mid + 1
+            } else {
+                b = mid
+            }
+        }
+        var end = a
+        while end < searchMatches.count && searchMatches[end].location < hi { end += 1 }
+        return a..<end
+    }
+
     // MARK: - Editing (with coalesced undo)
 
     func replaceCharacters(in range: NSRange, with replacement: String, coalescable: Bool = false) {
-        let ns = text as NSString
-        let oldSubstring = ns.substring(with: range)
+        let clamped = clampedRange(range)
+        let oldSubstring = storage.substring(clamped)
 
         if !coalescable { endTypingGroup() }
 
+        let insertedLength = replacement.utf16.count
+
         if let undo = undoManager {
-            let invertedRange = NSRange(
-                location: range.location,
-                length: (replacement as NSString).length
-            )
+            let invertedRange = NSRange(location: clamped.location, length: insertedLength)
             let priorSelection = selection
             undo.registerUndo(withTarget: self) { target in
                 target.replaceCharacters(in: invertedRange, with: oldSubstring)
-                target.selection = priorSelection
+                target.selection = priorSelection.clamped(to: target.textLength)
                 target.needsDisplay = true
             }
             if oldSubstring.isEmpty {
@@ -314,19 +356,26 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             }
         }
 
-        text = ns.replacingCharacters(in: range, with: replacement)
-        let newCaret = range.location + (replacement as NSString).length
-        selection = .caret(at: newCaret)
-        invalidateLayout()
-        invalidateSearchMatches()
+        let result = storage.replace(clamped, with: replacement)
+        engine.applyEdit(result)
+        updateSearchMatches(replacing: clamped, withLength: insertedLength)
+
+        selection = .caret(at: clamped.location + insertedLength)
+        layoutDidChange()
         resetBlink()
         scrollCaretIntoView()
         onChange?()
     }
 
+    private func clampedRange(_ range: NSRange) -> NSRange {
+        let lo = max(0, min(storage.length, range.location))
+        let hi = max(lo, min(storage.length, range.location + range.length))
+        return NSRange(location: lo, length: hi - lo)
+    }
+
     private func insertText(_ str: String) {
         let isSingleChar =
-            !hasSelection && (str as NSString).length == 1
+            !hasSelection && str.utf16.count == 1
             && str.unicodeScalars.first.map { $0.value >= 0x20 && $0.value != 0x09 } == true
         if isSingleChar {
             extendTypingGroup()
@@ -347,9 +396,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             return
         }
         guard selection.head > 0 else { return }
-        let ns = text as NSString
         var start = selection.head - 1
-        let c = ns.character(at: start)
+        let c = storage.character(at: start)
         if (0xDC00...0xDFFF).contains(c) && start > 0 { start -= 1 }
         replaceCharacters(in: NSRange(location: start, length: selection.head - start), with: "")
     }
@@ -360,11 +408,10 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             replaceCharacters(in: selection.range, with: "")
             return
         }
-        let ns = text as NSString
-        guard selection.head < ns.length else { return }
+        guard selection.head < storage.length else { return }
         var len = 1
-        let c = ns.character(at: selection.head)
-        if (0xD800...0xDBFF).contains(c) && selection.head + 1 < ns.length { len = 2 }
+        let c = storage.character(at: selection.head)
+        if (0xD800...0xDBFF).contains(c) && selection.head + 1 < storage.length { len = 2 }
         replaceCharacters(in: NSRange(location: selection.head, length: len), with: "")
     }
 
@@ -375,7 +422,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             return
         }
         guard selection.head > 0 else { return }
-        let boundary = wordBoundary(in: text as NSString, from: selection.head, direction: -1)
+        let boundary = wordBoundary(in: storage, from: selection.head, direction: -1)
         replaceCharacters(
             in: NSRange(location: boundary, length: selection.head - boundary),
             with: ""
@@ -389,7 +436,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             return
         }
         guard selection.head < textLength else { return }
-        let boundary = wordBoundary(in: text as NSString, from: selection.head, direction: +1)
+        let boundary = wordBoundary(in: storage, from: selection.head, direction: +1)
         replaceCharacters(
             in: NSRange(location: selection.head, length: boundary - selection.head),
             with: ""
@@ -402,13 +449,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             replaceCharacters(in: selection.range, with: "")
             return
         }
-        let lay = currentLayout
-        guard !lay.lines.isEmpty else { return }
-        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
-        let lineStart = lay.lines[lineIdx].range.location
-        guard lineStart < selection.head else { return }
+        let v = engine.visualIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        let rowStart = engine.visualLine(at: v).range.location
+        guard rowStart < selection.head else { return }
         replaceCharacters(
-            in: NSRange(location: lineStart, length: selection.head - lineStart),
+            in: NSRange(location: rowStart, length: selection.head - rowStart),
             with: ""
         )
     }
@@ -481,7 +526,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         // flips between them before it crosses a character — so left/right
         // sequences are exact inverses. Shift-extension skips the flip: every
         // press should change the selection.
-        if !extending && isSoftWrapBoundary(selection.head) {
+        if !extending && engine.isSoftWrapBoundary(selection.head) {
             if delta < 0 && selection.affinity == .downstream {
                 setCaret(selection.head, affinity: .upstream)
                 return
@@ -491,27 +536,17 @@ final class EditorView: NSView, NSUserInterfaceValidations {
                 return
             }
         }
-        let ns = text as NSString
         var pos = selection.head + delta
-        if pos > 0 && pos < ns.length {
-            let c = ns.character(at: pos)
+        if pos > 0 && pos < storage.length {
+            let c = storage.character(at: pos)
             if (0xDC00...0xDFFF).contains(c) { pos += (delta > 0 ? 1 : -1) }
         }
         // Arriving at the boundary stops at the near visual position first:
         // moving right, the end of the wrapped line; moving left, the start
         // of the next (setCaret's downstream default).
         let affinity: Affinity =
-            (delta > 0 && isSoftWrapBoundary(pos)) ? .upstream : .downstream
+            (delta > 0 && engine.isSoftWrapBoundary(pos)) ? .upstream : .downstream
         setCaret(pos, extending: extending, affinity: affinity)
-    }
-
-    /// True when `pos` is the start of a visual line that continues the
-    /// previous one (a soft wrap, not a hard newline).
-    private func isSoftWrapBoundary(_ pos: Int) -> Bool {
-        let lay = currentLayout
-        let idx = lay.lineIndex(forCharIndex: pos, affinity: .downstream)
-        return idx > 0 && lay.lines[idx].range.location == pos
-            && lay.lines[idx - 1].endsInSoftWrap
     }
 
     private func moveHorizontalByWord(_ delta: Int, extending: Bool) {
@@ -519,46 +554,51 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             setCaret(delta > 0 ? selection.high : selection.low)
             return
         }
-        let pos = wordBoundary(in: text as NSString, from: selection.head, direction: delta)
+        let pos = wordBoundary(in: storage, from: selection.head, direction: delta)
         setCaret(pos, extending: extending)
     }
 
     private func moveVertical(_ delta: Int, extending: Bool) {
-        let lay = currentLayout
-        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
-        let line = lay.lines[lineIdx]
-        let lineEnd = line.range.location + line.range.length
+        moveToRow(offsetBy: delta, extending: extending)
+    }
+
+    private func movePage(_ delta: Int, extending: Bool) {
+        let visibleHeight = enclosingScrollView?.contentView.bounds.height ?? bounds.height
+        let pageRows = max(1, Int(visibleHeight / max(1, engine.lineHeight)))
+        moveToRow(offsetBy: delta * pageRows, extending: extending)
+    }
+
+    /// Moves the caret `rowDelta` visual rows, keeping its column. Shared by the
+    /// arrow keys and Page Up/Down, which differ only in how far they jump.
+    private func moveToRow(offsetBy rowDelta: Int, extending: Bool) {
+        let rowCount = engine.visualLineCount
+        guard rowCount > 0 else { return }
+        let v = engine.visualIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        let row = engine.visualLine(at: v)
+        let contentEnd = row.contentRange.location + row.contentRange.length
         let currentX: CGFloat
         if let px = selection.preferredX {
             currentX = px
-        } else if selection.affinity == .upstream && selection.head == lineEnd {
-            currentX = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
+        } else if selection.affinity == .upstream && selection.head == contentEnd {
+            currentX = engine.width(ofRow: row)
         } else {
-            currentX = CTLineGetOffsetForStringIndex(line.line, selection.head, nil)
+            currentX = engine.xOffset(ofCharIndex: selection.head, inRow: row)
         }
 
-        let targetIdx = lineIdx + delta
+        let targetIndex = v + rowDelta
         var newPos: Int
         var newAffinity: Affinity = .downstream
-        if targetIdx < 0 {
+        if targetIndex < 0 {
             newPos = 0
-        } else if targetIdx >= lay.lines.count {
+        } else if targetIndex >= rowCount {
             newPos = textLength
         } else {
-            let target = lay.lines[targetIdx]
-            let raw = CTLineGetStringIndexForPosition(target.line, CGPoint(x: currentX, y: 0))
-            if raw == kCFNotFound {
-                newPos = target.range.location
-            } else {
-                let tLineEnd = target.range.location + target.range.length
-                var p = max(target.range.location, min(tLineEnd, raw))
-                let isLast = targetIdx == lay.lines.count - 1
-                if !isLast && p == tLineEnd && target.range.length > 0 {
-                    if target.endsInSoftWrap { newAffinity = .upstream } else { p -= 1 }
-                }
-                newPos = p
-            }
+            let target = engine.visualLine(at: targetIndex)
+            newPos = engine.charIndex(atX: currentX, inRow: target)
+            let targetContentEnd = target.contentRange.location + target.contentRange.length
+            if target.endsInSoftWrap && newPos == targetContentEnd { newAffinity = .upstream }
         }
+
         if extending {
             selection.head = newPos
         } else {
@@ -574,64 +614,25 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     private func moveToVisualLineStart(extending: Bool) {
-        let lay = currentLayout
-        guard !lay.lines.isEmpty else { return }
-        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
-        setCaret(lay.lines[lineIdx].range.location, extending: extending)
+        guard engine.visualLineCount > 0 else { return }
+        let v = engine.visualIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        setCaret(engine.visualLine(at: v).range.location, extending: extending)
     }
 
     private func moveToVisualLineEnd(extending: Bool) {
-        let lay = currentLayout
-        guard !lay.lines.isEmpty else { return }
-        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
-        let line = lay.lines[lineIdx]
-        let lineEnd = line.range.location + line.range.length
-        let isLast = lineIdx == lay.lines.count - 1
-        var pos = lineEnd
-        var aff: Affinity = .downstream
-        if !isLast && line.range.length > 0 {
-            if line.endsInSoftWrap { aff = .upstream } else { pos = lineEnd - 1 }
-        }
-        setCaret(pos, extending: extending, affinity: aff)
+        guard engine.visualLineCount > 0 else { return }
+        let v = engine.visualIndex(forCharIndex: selection.head, affinity: selection.affinity)
+        let row = engine.visualLine(at: v)
+        let contentEnd = row.contentRange.location + row.contentRange.length
+        setCaret(
+            contentEnd,
+            extending: extending,
+            affinity: row.endsInSoftWrap ? .upstream : .downstream
+        )
     }
 
     private func moveToDocumentStart(extending: Bool) { setCaret(0, extending: extending) }
     private func moveToDocumentEnd(extending: Bool) { setCaret(textLength, extending: extending) }
-
-    private func movePage(_ delta: Int, extending: Bool) {
-        let visibleHeight = enclosingScrollView?.contentView.bounds.height ?? bounds.height
-        let lay = currentLayout
-        guard !lay.lines.isEmpty else { return }
-        let pageLines = max(1, Int(visibleHeight / max(1, lay.lineHeight)))
-        let lineIdx = lay.lineIndex(forCharIndex: selection.head, affinity: selection.affinity)
-        let line = lay.lines[lineIdx]
-        let currentX =
-            selection.preferredX ?? CTLineGetOffsetForStringIndex(line.line, selection.head, nil)
-        let targetIdx = max(0, min(lay.lines.count - 1, lineIdx + delta * pageLines))
-        let target = lay.lines[targetIdx]
-        let raw = CTLineGetStringIndexForPosition(target.line, CGPoint(x: currentX, y: 0))
-        let tLineEnd = target.range.location + target.range.length
-        var pos =
-            (raw == kCFNotFound)
-            ? target.range.location : max(target.range.location, min(tLineEnd, raw))
-        let isLast = targetIdx == lay.lines.count - 1
-        if !isLast && pos == tLineEnd && target.range.length > 0 {
-            let lastChar = (text as NSString).character(at: tLineEnd - 1)
-            if lastChar == 0x0A || lastChar == 0x0D { pos -= 1 }
-        }
-        if extending {
-            selection.head = pos
-        } else {
-            selection.anchor = pos
-            selection.head = pos
-        }
-        selection.affinity = .downstream
-        selection.preferredX = currentX
-        endTypingGroup()
-        resetBlink()
-        scrollCaretIntoView()
-        needsDisplay = true
-    }
 
     private func scrollCaretIntoView() {
         guard let rect = caretRect else { return }
@@ -640,104 +641,105 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Indent / outdent
 
+    /// Logical lines any part of `range` sits on.
+    private func touchedLineIndices(by range: NSRange) -> Range<Int> {
+        let first = storage.lineIndex(containing: range.location)
+        let last = storage.lineIndex(containing: range.location + range.length)
+        return first..<(last + 1)
+    }
+
     private func indentSelection() {
-        let ns = text as NSString
         guard hasSelection else {
             insertText("\t")
             return
         }
-        let lineStarts = lineStartsTouched(by: selection.range, in: ns)
-        let oldAnchor = selection.anchor
-        let oldHead = selection.head
-
-        endTypingGroup()
-        undoManager?.beginUndoGrouping()
-        for start in lineStarts.reversed() {
-            replaceCharacters(in: NSRange(location: start, length: 0), with: "\t")
+        let lines = touchedLineIndices(by: selection.range)
+        var rewritten = ""
+        var lineStarts: [Int] = []
+        for line in lines {
+            let r = storage.lineRange(line)
+            lineStarts.append(r.location)
+            rewritten += "\t"
+            rewritten += storage.substring(r)
         }
-        undoManager?.setActionName("Indent")
-        undoManager?.endUndoGrouping()
 
-        func shift(_ p: Int) -> Int {
-            var c = 0
-            for s in lineStarts where s < p { c += 1 }
-            return p + c
+        applySpanRewrite(lines: lines, rewritten: rewritten, actionName: "Indent") { position in
+            var shift = 0
+            for start in lineStarts where start < position { shift += 1 }
+            return position + shift
         }
-        selection.anchor = shift(oldAnchor)
-        selection.head = shift(oldHead)
-        selection.affinity = .downstream
-        selection.preferredX = nil
-        needsDisplay = true
     }
 
     private func outdentSelection() {
-        let ns = text as NSString
-        let lineStarts: [Int]
-        if hasSelection {
-            lineStarts = lineStartsTouched(by: selection.range, in: ns)
-        } else {
-            lineStarts = lineStartsTouched(by: NSRange(location: selection.head, length: 0), in: ns)
-        }
-        var removals: [(start: Int, len: Int)] = []
-        for start in lineStarts {
-            guard start < ns.length else { continue }
-            let c = ns.character(at: start)
-            var len = 0
+        let lines = touchedLineIndices(by: selection.range)
+        var removals: [(start: Int, length: Int)] = []
+        for line in lines {
+            let r = storage.lineRange(line)
+            guard r.length > 0 else { continue }
+            let c = storage.character(at: r.location)
+            var length = 0
             if c == 0x09 {
-                len = 1
+                length = 1
             } else if c == 0x20 {
-                while len < 4 && start + len < ns.length && ns.character(at: start + len) == 0x20 {
-                    len += 1
+                while length < 4 && length < r.length
+                    && storage.character(at: r.location + length) == 0x20
+                {
+                    length += 1
                 }
             }
-            if len > 0 { removals.append((start, len)) }
+            if length > 0 { removals.append((r.location, length)) }
         }
         guard !removals.isEmpty else { return }
+
+        var rewritten = ""
+        for line in lines {
+            let r = storage.lineRange(line)
+            let drop = removals.first { $0.start == r.location }?.length ?? 0
+            rewritten += storage.substring(
+                NSRange(location: r.location + drop, length: r.length - drop)
+            )
+        }
+
+        applySpanRewrite(lines: lines, rewritten: rewritten, actionName: "Outdent") { position in
+            var shift = 0
+            for removal in removals where removal.start < position {
+                shift += min(removal.length, position - removal.start)
+            }
+            return max(0, position - shift)
+        }
+    }
+
+    /// Rewrites a run of whole logical lines in one edit and maps the selection
+    /// through it. Doing this as a single replacement rather than one per line
+    /// keeps indenting a large selection proportional to the selection instead
+    /// of to the selection times the document.
+    private func applySpanRewrite(
+        lines: Range<Int>,
+        rewritten: String,
+        actionName: String,
+        mapPosition: (Int) -> Int
+    ) {
+        let spanStart = storage.lineStarts[lines.lowerBound]
+        let lastRange = storage.lineRange(lines.upperBound - 1)
+        let spanEnd = lastRange.location + lastRange.length
 
         let oldAnchor = selection.anchor
         let oldHead = selection.head
 
         endTypingGroup()
         undoManager?.beginUndoGrouping()
-        for r in removals.reversed() {
-            replaceCharacters(in: NSRange(location: r.start, length: r.len), with: "")
-        }
-        undoManager?.setActionName("Outdent")
+        replaceCharacters(
+            in: NSRange(location: spanStart, length: spanEnd - spanStart),
+            with: rewritten
+        )
+        undoManager?.setActionName(actionName)
         undoManager?.endUndoGrouping()
 
-        func shift(_ p: Int) -> Int {
-            var s = p
-            for r in removals where r.start < p { s -= min(r.len, p - r.start) }
-            return max(0, s)
-        }
-        selection.anchor = shift(oldAnchor)
-        selection.head = shift(oldHead)
+        selection.anchor = max(0, min(textLength, mapPosition(oldAnchor)))
+        selection.head = max(0, min(textLength, mapPosition(oldHead)))
         selection.affinity = .downstream
         selection.preferredX = nil
         needsDisplay = true
-    }
-
-    private func lineStartsTouched(by range: NSRange, in ns: NSString) -> [Int] {
-        let length = ns.length
-        let end = max(range.location, range.location + range.length)
-        var i = range.location
-        while i > 0 {
-            let c = ns.character(at: i - 1)
-            if c == 0x0A || c == 0x0D { break }
-            i -= 1
-        }
-        var starts: [Int] = [i]
-        var p = i
-        while p < length {
-            let c = ns.character(at: p)
-            p += 1
-            if c == 0x0A || c == 0x0D {
-                if p > end { break }
-                if c == 0x0D && p < length && ns.character(at: p) == 0x0A { p += 1 }
-                if p <= length { starts.append(p) }
-            }
-        }
-        return starts
     }
 
     // MARK: - Search
@@ -787,7 +789,6 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     func replaceCurrentMatch(with replacement: String) {
         guard let idx = currentMatchIndex, idx < searchMatches.count else { return }
         replaceCharacters(in: searchMatches[idx], with: replacement)
-        recomputeSearchMatches()
         if let next = searchMatches.firstIndex(where: { $0.location >= caret }) {
             currentMatchIndex = next
         } else if !searchMatches.isEmpty {
@@ -800,15 +801,34 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     func replaceAllMatches(with replacement: String) {
-        guard !searchMatches.isEmpty else { return }
-        let ranges = searchMatches
+        guard let first = searchMatches.first, let last = searchMatches.last else { return }
+
+        // One replacement over the whole affected span. Replacing match by match
+        // would re-run layout and the search index once per match.
+        let spanStart = first.location
+        let spanEnd = last.location + last.length
+        var rewritten = ""
+        var cursor = spanStart
+        for match in searchMatches {
+            rewritten += storage.substring(
+                NSRange(location: cursor, length: match.location - cursor)
+            )
+            rewritten += replacement
+            cursor = match.location + match.length
+        }
+        rewritten += storage.substring(NSRange(location: cursor, length: spanEnd - cursor))
+
         endTypingGroup()
         undoManager?.beginUndoGrouping()
-        for r in ranges.reversed() { replaceCharacters(in: r, with: replacement) }
+        replaceCharacters(
+            in: NSRange(location: spanStart, length: spanEnd - spanStart),
+            with: rewritten
+        )
         undoManager?.setActionName("Replace All")
         undoManager?.endUndoGrouping()
-        searchMatches = []
-        currentMatchIndex = nil
+
+        recomputeSearchMatches()
+        currentMatchIndex = searchMatches.isEmpty ? nil : 0
         onSearchUpdate?()
     }
 
@@ -818,31 +838,89 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             currentMatchIndex = nil
             return
         }
-        var matches: [NSRange] = []
-        let ns = text as NSString
-        var loc = 0
-        let options: NSString.CompareOptions = [.caseInsensitive]
-        while loc < ns.length {
-            let r = ns.range(
-                of: searchQuery,
-                options: options,
-                range: NSRange(location: loc, length: ns.length - loc)
-            )
-            if r.location == NSNotFound { break }
-            matches.append(r)
-            loc = r.location + max(1, r.length)
-        }
-        searchMatches = matches
-        if let idx = currentMatchIndex, idx >= matches.count {
-            currentMatchIndex = matches.isEmpty ? nil : matches.count - 1
+        searchMatches = findMatches(in: NSRange(location: 0, length: storage.length))
+        if let idx = currentMatchIndex, idx >= searchMatches.count {
+            currentMatchIndex = searchMatches.isEmpty ? nil : searchMatches.count - 1
         }
     }
 
-    private func invalidateSearchMatches() {
-        if !searchQuery.isEmpty {
-            recomputeSearchMatches()
-            onSearchUpdate?()
+    private func findMatches(in range: NSRange) -> [NSRange] {
+        guard !searchQuery.isEmpty, range.length > 0 else { return [] }
+        let query = searchQuery
+        return storage.withNSString { ns in
+            var result: [NSRange] = []
+            var loc = max(0, range.location)
+            let end = min(ns.length, range.location + range.length)
+            while loc < end {
+                let found = ns.range(
+                    of: query,
+                    options: [.caseInsensitive],
+                    range: NSRange(location: loc, length: end - loc)
+                )
+                if found.location == NSNotFound { break }
+                result.append(found)
+                loc = found.location + max(1, found.length)
+            }
+            return result
         }
+    }
+
+    /// Brings `searchMatches` up to date after an edit without rescanning the
+    /// document. Matches before the edit keep their offsets, matches after it
+    /// shift by the length change, and only a window around the edit is
+    /// searched again.
+    private func updateSearchMatches(replacing oldRange: NSRange, withLength newLength: Int) {
+        guard !searchQuery.isEmpty else { return }
+        let delta = newLength - oldRange.length
+
+        // A match has to start within this much of the edit to be able to reach
+        // it. The slack past the query's own length covers case-insensitive
+        // matches that come out longer than what was typed.
+        let margin = searchQuery.utf16.count + 8
+        let windowStart = max(0, oldRange.location - margin)
+        let windowEnd = min(storage.length, oldRange.location + newLength + margin)
+        let oldWindowEnd = windowEnd - delta
+
+        var updated: [NSRange] = []
+        updated.reserveCapacity(searchMatches.count + 8)
+
+        var i = 0
+        while i < searchMatches.count && searchMatches[i].location < windowStart {
+            updated.append(searchMatches[i])
+            i += 1
+        }
+
+        // Start the rescan past anything already kept so the list can never end
+        // up with two matches overlapping each other.
+        let keptEnd = updated.last.map { $0.location + max(1, $0.length) } ?? 0
+        let rescanStart = max(windowStart, keptEnd)
+        let rescanEnd = min(storage.length, windowEnd + margin)
+        if rescanEnd > rescanStart {
+            for match in findMatches(
+                in: NSRange(location: rescanStart, length: rescanEnd - rescanStart)
+            ) where match.location < windowEnd {
+                updated.append(match)
+            }
+        }
+
+        let boundary = updated.last.map { $0.location + max(1, $0.length) } ?? 0
+        while i < searchMatches.count {
+            let shifted = searchMatches[i].location + delta
+            if searchMatches[i].location >= oldWindowEnd && shifted >= boundary { break }
+            i += 1
+        }
+        while i < searchMatches.count {
+            var match = searchMatches[i]
+            match.location += delta
+            updated.append(match)
+            i += 1
+        }
+
+        searchMatches = updated
+        if let idx = currentMatchIndex, idx >= updated.count {
+            currentMatchIndex = updated.isEmpty ? nil : updated.count - 1
+        }
+        onSearchUpdate?()
     }
 
     // MARK: - Command dispatch
@@ -924,7 +1002,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
         switch event.clickCount {
         case 2:
-            let r = wordRange(in: text as NSString, at: idx)
+            let r = wordRange(in: storage, at: idx)
             dragGranularity = .word
             dragAnchorRange = r
             setSelection(r)
@@ -945,7 +1023,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         let (idx, aff) = charIndexAndAffinity(at: pt)
         switch dragGranularity {
         case .character: setCaret(idx, extending: true, affinity: aff)
-        case .word: extendSelectionToCover(unit: wordRange(in: text as NSString, at: idx))
+        case .word: extendSelectionToCover(unit: wordRange(in: storage, at: idx))
         case .line: extendSelectionToCover(unit: logicalLineRange(at: idx))
         }
     }
@@ -975,43 +1053,19 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// The full logical line (paragraph) containing `index`, bounded by `\n`/`\r`.
     /// Matches TextEdit's triple-click: the whole logical line is selected even
     /// when it soft-wraps across several visual lines. The trailing newline is
-    /// included, consistent with a hard `LayoutLine.range`.
+    /// included, consistent with a hard row's range.
     private func logicalLineRange(at index: Int) -> NSRange {
-        let ns = text as NSString
-        let length = ns.length
-        var start = min(index, length)
-        while start > 0 {
-            let c = ns.character(at: start - 1)
-            if c == 0x0A || c == 0x0D { break }
-            start -= 1
-        }
-        var end = min(index, length)
-        while end < length {
-            let c = ns.character(at: end)
-            end += 1
-            if c == 0x0A || c == 0x0D {
-                if c == 0x0D && end < length && ns.character(at: end) == 0x0A { end += 1 }
-                break
-            }
-        }
-        return NSRange(location: start, length: end - start)
+        storage.lineRange(storage.lineIndex(containing: index))
     }
 
     private func charIndexAndAffinity(at point: CGPoint) -> (Int, Affinity) {
-        let lay = currentLayout
-        guard !lay.lines.isEmpty else { return (0, .downstream) }
-        let lineIdx = lay.lineIndex(forY: point.y)
-        let line = lay.lines[lineIdx]
-        let lineEnd = line.range.location + line.range.length
-        let xInLine = point.x - horizontalPadding
-        let raw = CTLineGetStringIndexForPosition(line.line, CGPoint(x: xInLine, y: 0))
-        var p = raw == kCFNotFound ? lineEnd : max(line.range.location, min(lineEnd, raw))
-        var aff: Affinity = .downstream
-        let isLast = lineIdx == lay.lines.count - 1
-        if !isLast && p == lineEnd && line.range.length > 0 {
-            if line.endsInSoftWrap { aff = .upstream } else { p -= 1 }
-        }
-        return (p, aff)
+        guard engine.visualLineCount > 0 else { return (0, .downstream) }
+        let row = engine.visualLine(at: engine.visualIndex(forY: point.y))
+        let position = engine.charIndex(atX: point.x - horizontalPadding, inRow: row)
+        let contentEnd = row.contentRange.location + row.contentRange.length
+        let affinity: Affinity =
+            (row.endsInSoftWrap && position == contentEnd) ? .upstream : .downstream
+        return (position, affinity)
     }
 
     // MARK: - First responder
@@ -1062,22 +1116,22 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     func loadText(_ newText: String) {
         endTypingGroup()
-        text = newText
+        storage.replaceAll(with: newText)
+        engine.reloaded()
         selection = .zero
         undoManager?.removeAllActions(withTarget: self)
         searchMatches = []
         currentMatchIndex = nil
-        invalidateLayout()
+        layoutDidChange()
     }
 
     // MARK: - Standard edit actions
 
     @objc func copy(_ sender: Any?) {
         guard hasSelection else { return }
-        let str = (text as NSString).substring(with: selection.range)
         let pb = NSPasteboard.general
         pb.declareTypes([.string], owner: nil)
-        pb.setString(str, forType: .string)
+        pb.setString(selectedText, forType: .string)
     }
     @objc func cut(_ sender: Any?) {
         copy(sender)
@@ -1110,7 +1164,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private let fontSizeStep: CGFloat = 2
 
     /// Resize the editor font by `delta` points, clamped to `[minFontSize,
-    /// maxFontSize]`. Setting `font` invalidates the layout via its `didSet`.
+    /// maxFontSize]`. Setting `font` re-measures the document via its `didSet`.
     private func adjustFontSize(by delta: CGFloat) {
         let newSize = min(max(font.pointSize + delta, minFontSize), maxFontSize)
         guard newSize != font.pointSize else { return }
