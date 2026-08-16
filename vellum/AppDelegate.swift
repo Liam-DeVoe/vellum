@@ -127,11 +127,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openFile(at url: URL) {
+        if let existing = controller(for: url) {
+            existing.showWindow(nil)
+            return
+        }
         do {
             let text = try String(contentsOf: url, encoding: .utf8)
             let wc = EditorWindowController(fileURL: url, text: text)
             present(wc)
         } catch { NSAlert(error: error).runModal() }
+    }
+
+    private func controller(for url: URL) -> EditorWindowController? {
+        let target = canonical(url)
+        return controllers.first { $0.fileURL.map(canonical) == target }
+    }
+
+    private func canonical(_ url: URL) -> URL {
+        return url.resolvingSymlinksInPath().standardizedFileURL
     }
 
     private func present(_ wc: EditorWindowController) {
