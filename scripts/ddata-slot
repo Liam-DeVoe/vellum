@@ -1,0 +1,65 @@
+#!/bin/bash
+# Runs a command with an exclusive derived-data directory, exported as $DDATA.
+# Concurrent xcodebuild invocations against one derived-data dir serialize (or
+# deadlock) on its build database lock, and callers can't be expected to know
+# that — so isolation happens here, not at the call site. Slots are tried in a
+# fixed order, so an uncontended run always lands in the same warm slot and
+# each overflow slot stays a warm cache until reboot.
+#
+# The pool lives under $TMPDIR rather than in the repo: executing the built
+# test-host app from a TCC-protected folder (this repo sits under ~/Desktop)
+# triggers per-app permission prompts when the caller has no Desktop grant.
+# The OS purges temp dirs on reboot and after days of disuse; that just costs
+# one cold build. Keyed by checkout path so parallel checkouts (e.g. agent
+# worktrees) don't thrash one cache.
+#
+# Usage: ddata-slot '<bash command referencing "$DDATA">'
+#        ddata-slot --root   # print this checkout's pool root
+set -euo pipefail
+
+tmp="${TMPDIR:-/tmp}"
+root="${tmp%/}/vellum-ddata-$(printf %s "$PWD" | shasum | cut -c1-8)"
+
+if [ "${1:-}" = "--root" ]; then
+  echo "$root"
+  exit 0
+fi
+cmd="$1"
+
+mkdir -p "$root"
+slots=()
+for n in build build-2 build-3 build-4 build-5 build-6 build-7 build-8; do
+  slots+=("$root/$n")
+done
+
+notified=""
+while :; do
+  for slot in "${slots[@]}"; do
+    lock="$slot.lock"
+    # Two tries so a stolen stale lock is retried on the same slot rather
+    # than diverting to a colder one.
+    for _try in 1 2; do
+      if mkdir "$lock" 2>/dev/null; then
+        echo $$ >"$lock/pid"
+        trap 'rm -rf "'"$lock"'"' EXIT INT TERM
+        [ -n "$notified" ] && echo "ddata-slot: slot freed, using '$slot'" >&2
+        DDATA="$slot" bash -c "$cmd"
+        exit $?
+      fi
+      # A lock whose recorded owner is gone is stale (the owner was killed
+      # before its EXIT trap ran). An empty/missing pid means the owner is
+      # mid-acquisition — leave that one alone.
+      pid=$(cat "$lock/pid" 2>/dev/null || true)
+      if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        rm -rf "$lock"
+      else
+        break
+      fi
+    done
+  done
+  if [ -z "$notified" ]; then
+    echo "ddata-slot: all ${#slots[@]} derived-data slots are in use; waiting..." >&2
+    notified=1
+  fi
+  sleep 2
+done

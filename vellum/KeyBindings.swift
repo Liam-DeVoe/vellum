@@ -78,6 +78,16 @@ struct KeyBindings {
         bindMotion(.upArrow, modifiers: [.command]) { .moveToDocumentStart(extending: $0) }
         bindMotion(.downArrow, modifiers: [.command]) { .moveToDocumentEnd(extending: $0) }
 
+        // Option+up/down are plain up/down here, not TextEdit's paragraph motion.
+        bind(KeyChord(special: .upArrow, modifiers: [.option]), to: .moveUp(extending: false))
+        bind(KeyChord(special: .downArrow, modifiers: [.option]), to: .moveDown(extending: false))
+
+        // Multiple cursors. Escape has no `SpecialKey`, so it is bound as the
+        // character AppKit reports for it.
+        bind(KeyChord(special: .upArrow, modifiers: [.option, .shift]), to: .addCursorAbove)
+        bind(KeyChord(special: .downArrow, modifiers: [.option, .shift]), to: .addCursorBelow)
+        bind(KeyChord(character: "\u{1B}"), to: .collapseCursors)
+
         bindMotion(.home) { .moveToLineStart(extending: $0) }
         bindMotion(.end) { .moveToLineEnd(extending: $0) }
         bindMotion(.pageUp) { .movePageUp(extending: $0) }
@@ -90,6 +100,8 @@ struct KeyBindings {
         bind(KeyChord(special: .enter, modifiers: [.shift]), to: .insertNewline)
         bind(KeyChord(special: .tab), to: .indentOrInsertTab)
         bind(KeyChord(special: .backTab), to: .outdent)
+        bind(KeyChord(character: "]", modifiers: [.command]), to: .indent)
+        bind(KeyChord(character: "[", modifiers: [.command]), to: .outdent)
 
         // Backspace (the key labeled "delete" on Mac kbs). AppKit may report this
         // as `event.specialKey == .delete` OR as a bare character 0x7F depending

@@ -23,6 +23,8 @@ enum EditorCommand: Equatable, Hashable {
     case insertTab
     /// Tab key. Indents the selection if one is active, else inserts a literal tab.
     case indentOrInsertTab
+    /// ⌘]. Always indents the lines the selection touches, even for a bare caret.
+    case indent
     case outdent
 
     // Deletion.
@@ -35,4 +37,11 @@ enum EditorCommand: Equatable, Hashable {
     // Find (also reachable via menu).
     case findNext
     case findPrevious
+
+    // Multiple cursors.
+    /// ⌥⇧↑ / ⌥⇧↓. Puts another cursor on the row above / below.
+    case addCursorAbove
+    case addCursorBelow
+    /// Escape. Throws away every cursor but the one the user started from.
+    case collapseCursors
 }

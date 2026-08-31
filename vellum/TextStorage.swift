@@ -22,9 +22,17 @@ final class TextStorage {
 
     private(set) var units: [UInt16] = []
     private(set) var lineStarts: [Int] = [0]
+    private var nonASCIIUnits = 0
 
     var length: Int { units.count }
     var lineCount: Int { lineStarts.count }
+
+    /// Whether every unit is plain ASCII. O(1) — the count is maintained by the
+    /// same passes that already touch the edited text. Search-query refinement
+    /// checks this: case-insensitive matching folds one-to-one over ASCII, but
+    /// not in general ("ss" matches "ß"), and refinement is only sound when it
+    /// does.
+    var isASCIIOnly: Bool { nonASCIIUnits == 0 }
 
     init(_ string: String = "") { replaceAll(with: string) }
 
@@ -44,6 +52,13 @@ final class TextStorage {
             let cf = CFStringCreateWithCharactersNoCopy(nil, base, buf.count, kCFAllocatorNull)!
             return body(cf as NSString)
         }
+    }
+
+    /// True when the document holds nothing but spaces, tabs and line
+    /// terminators. Scans the whole buffer, so it belongs at moments like closing
+    /// a window, never on an editing or drawing path.
+    var isWhitespaceOnly: Bool {
+        units.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
     }
 
     func substring(_ range: NSRange) -> String {
@@ -94,6 +109,11 @@ final class TextStorage {
         let windowStart = lineStarts[windowFirstLine]
         let oldWindowEnd =
             windowLastLine + 1 < lineStarts.count ? lineStarts[windowLastLine + 1] : units.count
+
+        units.withUnsafeBufferPointer { buf in
+            for k in range.location..<oldEnd where buf[k] >= 0x80 { nonASCIIUnits -= 1 }
+        }
+        for unit in replacement where unit >= 0x80 { nonASCIIUnits += 1 }
 
         units.replaceSubrange(range.location..<oldEnd, with: replacement)
 
@@ -153,12 +173,15 @@ final class TextStorage {
     private func rebuildLineIndex() {
         var starts: [Int] = [0]
         starts.reserveCapacity(units.count / 32 + 16)
+        var nonASCII = 0
         units.withUnsafeBufferPointer { buf in
             var i = 0
             while i < buf.count {
                 let c = buf[i]
                 i += 1
-                if c == 0x0A {
+                if c >= 0x80 {
+                    nonASCII += 1
+                } else if c == 0x0A {
                     starts.append(i)
                 } else if c == 0x0D {
                     if i < buf.count && buf[i] == 0x0A { i += 1 }
@@ -167,5 +190,6 @@ final class TextStorage {
             }
         }
         lineStarts = starts
+        nonASCIIUnits = nonASCII
     }
 }

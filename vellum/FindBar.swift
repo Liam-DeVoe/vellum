@@ -175,7 +175,10 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
         x -= buttonW
         prevButton.frame = NSRect(x: x - buttonW, y: fieldY, width: buttonW, height: fieldH)
         x -= buttonW + pad
-        findField.frame = NSRect(x: pad, y: fieldY, width: x - pad, height: fieldH)
+        // The window has no minimum width, so the text fields are what gives: they
+        // shrink to nothing and let the buttons run off the left edge rather than
+        // taking a negative width.
+        findField.frame = NSRect(x: pad, y: fieldY, width: max(0, x - pad), height: fieldH)
 
         // Replace row (below find).
         if isReplaceVisible {
@@ -198,7 +201,12 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
                 height: fieldH
             )
             rx -= replaceW + pad
-            replaceField.frame = NSRect(x: pad, y: replaceY, width: rx - pad, height: fieldH)
+            replaceField.frame = NSRect(
+                x: pad,
+                y: replaceY,
+                width: max(0, rx - pad),
+                height: fieldH
+            )
         }
     }
 

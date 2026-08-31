@@ -34,7 +34,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 320, height: 240)
+        // No minimum size, matching TextEdit. AppKit still stops the window
+        // shrinking past its title bar controls.
         window.isReleasedWhenClosed = false
         window.center()
         window.tabbingMode = .disallowed
@@ -75,7 +76,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         guard let cv = window?.contentView else { return }
         let W = cv.bounds.width
         let H = cv.bounds.height
-        let barH = findBarVisible ? findBar.intrinsicContentSize.height : 0
+        let barH = min(findBarVisible ? findBar.intrinsicContentSize.height : 0, H)
         findBar.isHidden = !findBarVisible
         if findBarVisible { findBar.frame = NSRect(x: 0, y: H - barH, width: W, height: barH) }
         scroll.frame = NSRect(x: 0, y: 0, width: W, height: H - barH)
@@ -191,8 +192,18 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
 
     // MARK: - Window delegate
 
+    /// Whether closing this window has to ask the user anything.
+    ///
+    /// A never-saved document holding only whitespace has nothing worth keeping,
+    /// so it closes silently however dirty it is. The whitespace test walks the
+    /// whole buffer, which is why it lives here and not in the `isDirty` flag.
+    var needsSaveReview: Bool {
+        guard isDirty else { return false }
+        return fileURL != nil || !editor.isWhitespaceOnly
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard isDirty else { return true }
+        guard needsSaveReview else { return true }
         // The sheet resolves asynchronously and closes the window itself on
         // save/discard, so deny the synchronous close here.
         reviewUnsavedChanges { [weak self] proceed in if proceed { self?.window?.close() } }
@@ -204,7 +215,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
     /// user cancelled). Resolves immediately with `true` when there's nothing to
     /// save. The window is left untouched — the caller decides whether to close it.
     func reviewUnsavedChanges(_ completion: @escaping (Bool) -> Void) {
-        guard isDirty else {
+        guard needsSaveReview else {
             completion(true)
             return
         }

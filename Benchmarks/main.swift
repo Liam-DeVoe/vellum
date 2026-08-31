@@ -206,6 +206,28 @@ func runSuite(name: String, text: String) {
         harness.repaint()
     }
 
+    // Multiple cursors. A keystroke is allowed to cost more the more cursors
+    // there are; what must not show up here is a cost that grows with the
+    // document, which is what a rescan or a full relayout per cursor would look
+    // like.
+    harness.editor.setCaret(harness.editor.textLength / 2)
+    measure("add 50 cursors", iterations: 3) {
+        for _ in 0..<49 { harness.editor.execute(.addCursorBelow) }
+        harness.editor.execute(.collapseCursors)
+    }
+    for _ in 0..<49 { harness.editor.execute(.addCursorBelow) }
+    report("cursors", "\(harness.editor.cursorCount)")
+    measure("type a character at 50 cursors (edit + repaint)") {
+        harness.type("x")
+        harness.repaint()
+    }
+    measure("arrow down with 50 cursors", iterations: 20) {
+        harness.editor.execute(.moveDown(extending: false))
+    }
+    harness.editor.execute(.moveRight(extending: true))
+    measure("repaint with 50 selections") { harness.repaint() }
+    harness.editor.execute(.collapseCursors)
+
     measure("arrow down", iterations: 20) {
         harness.editor.execute(.moveDown(extending: false))
     }

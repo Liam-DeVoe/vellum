@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Testing
 
 @testable import vellum
@@ -113,6 +114,18 @@ struct IncrementalConsistencyTests {
 
     // MARK: - Layout engine
 
+    static func glyphs(of line: CTLine) -> [CGGlyph] {
+        var out: [CGGlyph] = []
+        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var buffer = [CGGlyph](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &buffer)
+            out.append(contentsOf: buffer)
+        }
+        return out
+    }
+
     /// Compares every row and every offset of an incrementally updated engine
     /// against one built fresh from the same text.
     @MainActor
@@ -144,6 +157,12 @@ struct IncrementalConsistencyTests {
             )
             #expect(a.logicalLine == b.logicalLine)
             #expect(a.segment == b.segment)
+            // The row's cached CTLine, not just its geometry — a stale cache
+            // entry draws old glyphs inside perfectly correct ranges.
+            #expect(
+                glyphs(of: engine.ctLine(at: row)) == glyphs(of: fresh.ctLine(at: row)),
+                "row \(row) glyphs diverged at step \(step)"
+            )
         }
 
         for offset in 0...engine.storage.length {
@@ -242,6 +261,135 @@ struct IncrementalConsistencyTests {
                     "query \(query.debugDescription) diverged at step \(step)"
                 )
             }
+        }
+    }
+
+    @Test @MainActor func queryRefinementMatchesFullRescan() {
+        // Growing the query character by character takes the refinement path.
+        // The ASCII corpus packs overlapping repeats, where refinement is
+        // easiest to get wrong: scanning "aa" over "aaab" lists only offset 0,
+        // yet "aab" matches at offset 1 — inside the listed match, not at its
+        // start. The second corpus is why refinement requires an ASCII
+        // document: "ss" matches "ß" (a one-unit match, under full case
+        // folding) at an offset where "s" alone matches nothing, so no amount
+        // of refining the "s" list can find it — the editor must fall back to
+        // a rescan, and the results still have to agree.
+        let corpora = [
+            "aaab aaaa abab the The THEO -- b aab\nbaab THE",
+            "aaab the thé ß ss The SS",
+        ]
+        for corpus in corpora {
+            for target in ["aab", "ab", "the", "THEO", "tHe", "ba", "ss", "zz"] {
+                let typed = EditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+                typed.loadText(corpus)
+                var prefix = ""
+                for character in target {
+                    prefix.append(character)
+                    typed.setSearch(query: prefix)
+
+                    let rescanned = EditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+                    rescanned.loadText(corpus)
+                    rescanned.setSearch(query: prefix)
+                    #expect(
+                        typed.searchMatches == rescanned.searchMatches,
+                        "prefix \(prefix.debugDescription) of \(target.debugDescription) diverged in \(corpus.debugDescription)"
+                    )
+                }
+            }
+        }
+    }
+
+    @Test @MainActor func queryRefinementMatchesFullRescanUnderRandomTyping() {
+        var rng = SplitMix64(state: 0xF1FD_5EED)
+        // A two-letter alphabet maximises the overlapping repeats that make
+        // refinement hard.
+        let letters: [Character] = ["a", "b", " ", "\n"]
+
+        for trial in 0..<40 {
+            var corpus = ""
+            for _ in 0..<200 { corpus.append(letters.randomElement(using: &rng)!) }
+            let typed = EditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            typed.loadText(corpus)
+
+            var query = ""
+            for _ in 0..<Int.random(in: 1...5, using: &rng) {
+                query.append(["a", "b", " "].randomElement(using: &rng)!)
+                typed.setSearch(query: query)
+
+                let rescanned = EditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+                rescanned.loadText(corpus)
+                rescanned.setSearch(query: query)
+                #expect(
+                    typed.searchMatches == rescanned.searchMatches,
+                    "trial \(trial), query \(query.debugDescription) diverged"
+                )
+            }
+        }
+    }
+
+    /// Nudges an offset off the low half of a surrogate pair. No cursor ever sits
+    /// there — `moveHorizontal` and the delete commands step over pairs — and
+    /// slicing one in half corrupts the text for reasons that have nothing to do
+    /// with how edits are batched.
+    static func alignedOffset(_ offset: Int, in units: [UInt16]) -> Int {
+        guard offset > 0, offset < units.count else { return offset }
+        return (0xDC00...0xDFFF).contains(units[offset]) ? offset - 1 : offset
+    }
+
+    /// A multi-cursor edit feeds the layout engine and the search index once per
+    /// cursor, back to front, and registers one inverse operation covering all of
+    /// them. Every part of that is easy to get wrong by an offset, so it is
+    /// checked the same way the single-edit path is: against a rebuild, and
+    /// against the text the undo has to reproduce exactly.
+    @Test @MainActor func batchedCursorEditsMatchARebuildAndUndoExactly() {
+        var rng = SplitMix64(state: 0x0BA7_C4ED)
+        let query = "ab"
+        let context = LayoutFixture.editorInWindow(
+            text: "the quick brown fox\njumps over the lazy dog\nabab aba\n"
+        )
+        let view = context.editor
+        view.setSearch(query: query)
+
+        for step in 0..<200 {
+            // Cursors are handed over in ascending, disjoint order, on character
+            // boundaries, which is what any real command produces.
+            let units = Array(view.text.utf16)
+            var ranges: [NSRange] = []
+            var next = 0
+            for _ in 0..<Int.random(in: 1...4, using: &rng) {
+                guard next <= view.textLength else { break }
+                let start = Int.random(in: next...view.textLength, using: &rng)
+                let length = Int.random(in: 0...min(4, view.textLength - start), using: &rng)
+                let lo = Self.alignedOffset(start, in: units)
+                let hi = max(lo, Self.alignedOffset(start + length, in: units))
+                ranges.append(NSRange(location: lo, length: hi - lo))
+                next = start + length + 1
+            }
+            guard !ranges.isEmpty else { continue }
+            view.setSelections(ranges)
+
+            let before = view.text
+            view.pasteText(Self.randomInsert(&rng))
+            let after = view.text
+            // An edit that changes nothing registers nothing to undo.
+            guard after != before else { continue }
+
+            let rescanned = EditorView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            rescanned.loadText(after)
+            rescanned.setSearch(query: query)
+            #expect(
+                view.searchMatches == rescanned.searchMatches,
+                "search index diverged at step \(step)"
+            )
+            #expect(
+                view.visualRowCount == rescanned.visualRowCount,
+                "row count diverged at step \(step)"
+            )
+
+            view.undo(nil)
+            #expect(view.text == before, "undo diverged at step \(step)")
+            view.redo(nil)
+            #expect(view.text == after, "redo diverged at step \(step)")
         }
     }
 

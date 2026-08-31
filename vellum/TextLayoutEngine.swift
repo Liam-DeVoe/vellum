@@ -199,22 +199,37 @@ final class TextLayoutEngine {
     }
 
     /// Horizontal offset of `charIndex` within its row, in row-local coordinates.
-    /// Offsets outside the row clamp to its ends.
+    /// Offsets outside the row clamp to its ends, and the result never leaves the
+    /// text container — see `containerX`.
     func xOffset(ofCharIndex charIndex: Int, inRow row: VisualLine) -> CGFloat {
         let lineStart = storage.lineStarts[row.logicalLine]
         let contentEnd = row.contentRange.location + row.contentRange.length
         let clamped = max(row.contentRange.location, min(contentEnd, charIndex))
-        return CTLineGetOffsetForStringIndex(
-            ctLine(at: row.visualIndex),
-            clamped - lineStart,
-            nil
+        return containerX(
+            CTLineGetOffsetForStringIndex(
+                ctLine(at: row.visualIndex),
+                clamped - lineStart,
+                nil
+            )
         )
     }
 
-    /// Width of the glyphs on a row.
+    /// Width of the glyphs on a row, as far as the container is concerned — see
+    /// `containerX`.
     func width(ofRow row: VisualLine) -> CGFloat {
-        CGFloat(CTLineGetTypographicBounds(ctLine(at: row.visualIndex), nil, nil, nil))
+        containerX(CGFloat(CTLineGetTypographicBounds(ctLine(at: row.visualIndex), nil, nil, nil)))
     }
+
+    /// Holds a row-local x inside the text container.
+    ///
+    /// A row's glyphs can run well past `wrapWidth`. A break goes after the last
+    /// space in reach, and whitespace beyond that hangs instead of opening a row
+    /// of its own, so a row of trailing spaces can be several times the width of
+    /// the container. Nothing scrolls horizontally, so an x past the margin is an
+    /// x the view never paints. Collapsing the overhang onto the margin matches
+    /// TextEdit, where the hanging run shares one caret position and the arrow
+    /// keys still walk it one offset at a time.
+    private func containerX(_ x: CGFloat) -> CGFloat { min(x, wrapWidth) }
 
     /// Character offset nearest `x` on a row, clamped to the row's own range.
     func charIndex(atX x: CGFloat, inRow row: VisualLine) -> Int {
@@ -232,6 +247,8 @@ final class TextLayoutEngine {
 
     /// Re-derives layout for just the lines an edit touched.
     func applyEdit(_ result: TextStorage.ReplaceResult) {
+        let rowsBefore = wrap.totalVisualLines
+        let firstVisual = wrap.firstVisualLine(ofLine: result.firstLine)
         wrap.spliceLines(
             at: result.firstLine,
             removing: result.oldLineCount,
@@ -240,7 +257,27 @@ final class TextLayoutEngine {
         for line in result.firstLine..<(result.firstLine + result.newLineCount) {
             measure(line: line)
         }
-        invalidateCTLineCache()
+
+        // When the edit kept the total row count, every row outside the edited
+        // lines kept both its visual index and its text, so only the edited
+        // lines' rows need their CTLines dropped. Dropping the whole cache here
+        // made rebuilding the viewport's rows the dominant cost of a keystroke.
+        let rowsAfter = wrap.totalVisualLines
+        guard rowsAfter == rowsBefore else {
+            invalidateCTLineCache()
+            return
+        }
+        let firstUntouchedLine = result.firstLine + result.newLineCount
+        let endVisual =
+            firstUntouchedLine < storage.lineCount
+            ? wrap.firstVisualLine(ofLine: firstUntouchedLine) : rowsAfter
+        for v in firstVisual..<endVisual { ctLineCache.removeValue(forKey: v) }
+        // The memoized typesetter indexes a logical line: stale if that line was
+        // edited, and stale by renumbering if the edit changed the line count.
+        if memoTypesetterLine >= result.firstLine {
+            memoTypesetterLine = -1
+            memoTypesetter = nil
+        }
     }
 
     /// Full reset, for a newly loaded document.

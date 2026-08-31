@@ -40,7 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let dirty = controllers.filter { $0.isDirty }
+        // Tests leave dirty windows behind in the test host; prompting for them
+        // here would wait forever on a click and hang `xcodebuild test` at exit.
+        guard !isHostingUnitTests else { return .terminateNow }
+        let dirty = controllers.filter { $0.needsSaveReview }
         guard !dirty.isEmpty else { return .terminateNow }
 
         // A single unsaved document goes straight to its own save prompt.
@@ -326,6 +329,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             withTitle: "Smaller",
             action: #selector(EditorView.makeTextSmaller(_:)),
             keyEquivalent: "-"
+        )
+        fontSubmenu.addItem(
+            withTitle: "Reset",
+            action: #selector(EditorView.resetFontSize(_:)),
+            keyEquivalent: "0"
         )
         fontSubmenuItem.submenu = fontSubmenu
         formatMenu.addItem(fontSubmenuItem)
