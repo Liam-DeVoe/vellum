@@ -5,7 +5,10 @@ import Foundation
 /// of selection state in the editor goes through this struct, which keeps the
 /// invariants in one place.
 struct Selection: Equatable {
+    /// The fixed end — where the selection started.
     var anchor: Int
+    /// The moving end. Extending a selection moves `head` while `anchor` stays
+    /// put; for a caret the two coincide.
     var head: Int
     var affinity: Affinity
     /// Visual x preserved across vertical caret motion (so up/down/up returns

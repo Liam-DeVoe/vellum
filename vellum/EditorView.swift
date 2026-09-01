@@ -658,14 +658,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         endTypingGroup()
         editEachCursor { cursor in
             guard cursor.isCaret else { return TextEdit(range: cursor.range, replacement: "") }
-            let boundary = wordBoundary(in: storage, from: cursor.head, direction: direction)
-            return TextEdit(
-                range: NSRange(
-                    location: min(boundary, cursor.head),
-                    length: abs(boundary - cursor.head)
-                ),
-                replacement: ""
-            )
+            let range = deleteWordRange(in: storage, from: cursor.head, direction: direction)
+            return TextEdit(range: range, replacement: "")
         }
     }
 
@@ -726,6 +720,9 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private var typingGroupTimer: Timer?
     private let typingGroupIdleTimeout: TimeInterval = 0.5
 
+    /// Keeps the current run of typing inside one undo group, so a burst of
+    /// keystrokes undoes as a unit. Each call restarts an idle timer; pausing
+    /// longer than `typingGroupIdleTimeout` closes the group.
     private func extendTypingGroup() {
         if !typingGroupActive {
             undoManager?.beginUndoGrouping()
@@ -739,6 +736,9 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         typingGroupTimer = t
     }
 
+    /// Closes the open typing group, if any. Everything that isn't plain typing
+    /// — delete, paste, caret moves, find/replace, indent — calls this first so
+    /// it lands in its own undo step.
     private func endTypingGroup() {
         guard typingGroupActive else { return }
         typingGroupTimer?.invalidate()
@@ -1471,6 +1471,10 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Keyboard
 
+    /// Deliberately skips `interpretKeyEvents` / `NSTextInputClient`: each event
+    /// is looked up in the key-binding table and dispatched as an
+    /// `EditorCommand`, and unbound events insert their raw scalars. The trade
+    /// is that IME and dead-key composition are not implemented.
     override func keyDown(with event: NSEvent) {
         if let cmd = keyBindings.command(for: event) {
             // With one cursor there is nothing for Escape to collapse, and the

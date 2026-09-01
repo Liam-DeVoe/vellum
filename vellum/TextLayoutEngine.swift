@@ -188,6 +188,10 @@ final class TextLayoutEngine {
 
     // MARK: - Text geometry within a row
 
+    /// String indices inside the returned `CTLine` are relative to the start of
+    /// the row's **logical line**, not the row: wrapped rows are cut from a
+    /// typesetter over the whole line, which keeps line-relative indices.
+    /// Convert to and from document offsets via `storage.lineStarts[row.logicalLine]`.
     func ctLine(at visualIndex: Int) -> CTLine {
         if let cached = ctLineCache[visualIndex] { return cached }
         let row = visualLine(at: visualIndex)
