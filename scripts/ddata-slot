@@ -26,6 +26,34 @@ if [ "${1:-}" = "--root" ]; then
 fi
 cmd="$1"
 
+# Xcode 16 synchronized folders (PBXFileSystemSynchronizedRootGroup) leave
+# their file list out of project.pbxproj, but xcodebuild caches the expanded
+# project description in the slot's PIFCache keyed only on that file's mtime and
+# hash. So a file added to a synchronized folder is not built until the cache is
+# dropped: the build succeeds having compiled the old file set, and `just test`
+# runs the old tests. (A removed file at least fails loudly.) Observed on Xcode
+# 16.0. Dropping the PIF cache only regenerates the project description; the
+# incremental build state next to it survives, so the cost is under a second.
+sync_folders() {
+  local proj
+  for proj in *.xcodeproj/project.pbxproj; do
+    [ -f "$proj" ] || continue
+    awk '/isa = PBXFileSystemSynchronizedRootGroup/ { inside = 1 }
+         inside && /path = / { sub(/.*path = "?/, ""); sub(/"?;.*/, ""); print; inside = 0 }' "$proj"
+  done
+}
+refresh_pif_cache() {
+  local slot="$1" stamp="$1/synced-files.fingerprint" folders fp
+  folders=$(sync_folders)
+  [ -n "$folders" ] || return 0
+  # shellcheck disable=SC2086
+  fp=$(find $folders -mindepth 1 -not -name .DS_Store 2>/dev/null | LC_ALL=C sort | shasum | cut -c1-40)
+  [ "$(cat "$stamp" 2>/dev/null)" = "$fp" ] && return 0
+  rm -rf "$slot/Build/Intermediates.noindex/XCBuildData/PIFCache"
+  mkdir -p "$slot"
+  echo "$fp" >"$stamp"
+}
+
 mkdir -p "$root"
 slots=()
 for n in build build-2 build-3 build-4 build-5 build-6 build-7 build-8; do
@@ -43,6 +71,7 @@ while :; do
         echo $$ >"$lock/pid"
         trap 'rm -rf "'"$lock"'"' EXIT INT TERM
         [ -n "$notified" ] && echo "ddata-slot: slot freed, using '$slot'" >&2
+        refresh_pif_cache "$slot"
         DDATA="$slot" bash -c "$cmd"
         exit $?
       fi

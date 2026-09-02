@@ -879,7 +879,9 @@ final class EditorView: NSView, NSUserInterfaceValidations {
                     extending: false
                 )
             }
-            let pos = wordBoundary(in: storage, from: cursor.head, direction: delta)
+            let pos = wordBoundary(
+                in: storage, from: cursor.head, direction: delta, multicursor: selections.count > 1
+            )
             return placingCaret(cursor, at: pos, extending: extending)
         }
     }

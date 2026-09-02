@@ -42,10 +42,10 @@ Each component's contract and invariants are doc comments at its definition — 
 
 One target, `vellumTests`, using Swift Testing (`@Test`, `#expect`). `PerformanceTests.swift` is XCTest because only XCTest has `measure(metrics:)`. There is deliberately no UI-test target: XCUITest's permission prompt hangs unattended runs.
 
-Gotchas, the first two of which report success while testing nothing:
+Gotchas, the first of which reports success while testing nothing:
 
 - `-only-testing:` **silently runs zero tests** for Swift Testing on this Xcode version — every identifier form prints `TEST SUCCEEDED` having run nothing. It works only for XCTest classes. Run the full `just test` for Swift Testing changes.
-- A **new** source file is invisible to a derived-data slot whose cached build description predates it: nothing recompiles and `just test` passes having run the old set of tests. Check that your new tests actually appear in the output; if they don't, `just clean`.
+- xcodebuild only notices a **new** source file because `scripts/ddata-slot` drops the slot's cached project description when the file set changes (why: comment in the script). If tests from a new file don't appear in `just test` output, that guard is the first thing to check.
 - Tests run inside the real app (`TEST_HOST`). The `XCTestConfigurationFilePath` guard in `AppDelegate` is what keeps a test run from grabbing the machine's keyboard — don't remove it.
 - Anything touching undo needs `LayoutFixture.editorInWindow` (rationale in its doc comment).
 - If you touch the line-start, wrap, or search-match indexes, `IncrementalConsistencyTests` is what tells you whether you got the incremental maintenance right.
