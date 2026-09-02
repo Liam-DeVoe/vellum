@@ -701,17 +701,21 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// True when the logical line holding `position` has nothing but a terminator.
     private func isOnAnEmptyLine(_ position: Int) -> Bool {
-        let range = storage.lineRange(storage.lineIndex(containing: position))
-        switch range.length {
-        case 0: return true
-        case 1:
-            let c = storage.character(at: range.location)
-            return c == 0x0A || c == 0x0D
-        case 2:
-            return storage.character(at: range.location) == 0x0D
-                && storage.character(at: range.location + 1) == 0x0A
-        default: return false
-        }
+        let line = storage.lineIndex(containing: position)
+        return storage.lineRange(line).length == terminatorLength(ofLine: line)
+    }
+
+    /// Length of the terminator ending logical line `line`: 0 on the last line,
+    /// 2 for CRLF, 1 otherwise.
+    private func terminatorLength(ofLine line: Int) -> Int {
+        let r = storage.lineRange(line)
+        guard r.length > 0 else { return 0 }
+        let last = storage.character(at: r.location + r.length - 1)
+        guard last == 0x0A || last == 0x0D else { return 0 }
+        let crlf =
+            last == 0x0A && r.length > 1
+            && storage.character(at: r.location + r.length - 2) == 0x0D
+        return crlf ? 2 : 1
     }
 
     // MARK: - Typing coalescing
@@ -880,7 +884,10 @@ final class EditorView: NSView, NSUserInterfaceValidations {
                 )
             }
             let pos = wordBoundary(
-                in: storage, from: cursor.head, direction: delta, multicursor: selections.count > 1
+                in: storage,
+                from: cursor.head,
+                direction: delta,
+                multicursor: selections.count > 1
             )
             return placingCaret(cursor, at: pos, extending: extending)
         }
@@ -1064,11 +1071,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Every logical line any cursor touches, sorted, each listed once. Cursors
     /// are already sorted and disjoint, so this is a single pass.
-    private func touchedLines() -> [Int] {
+    ///
+    /// A selection that ends exactly at a line start (shift-down selects whole
+    /// lines that way) counts that line only when `countingLineStartedAtHigh`.
+    private func touchedLines(countingLineStartedAtHigh: Bool = true) -> [Int] {
         var lines: [Int] = []
         for cursor in selections.all {
             let first = storage.lineIndex(containing: cursor.low)
-            let last = storage.lineIndex(containing: cursor.high)
+            var last = storage.lineIndex(containing: cursor.high)
+            if !countingLineStartedAtHigh && last > first && storage.lineStarts[last] == cursor.high
+            {
+                last -= 1
+            }
             for line in first...last where lines.last != line { lines.append(line) }
         }
         return lines
@@ -1167,6 +1181,77 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             }
             return max(0, position - shift)
         }
+    }
+
+    /// ⌘D. Deletes every logical line a cursor touches, terminator included,
+    /// as one undo step. TextEdit has no such command, so this follows VSCode:
+    /// a run that reaches the last line takes the terminator above it too,
+    /// so the document does not end up with a blank line it never had, and
+    /// each cursor becomes a caret on the line that slid into the gap (the
+    /// line above, for a run at the end), keeping its column where it fits.
+    private func deleteLines() {
+        let before = selections
+        let lineCount = storage.lineCount
+        var edits: [TextEdit] = []
+        // Where each deleted run's cursors end up, in post-edit coordinates.
+        struct Landing {
+            let lines: Range<Int>
+            let start: Int
+            let contentLength: Int
+        }
+        var landings: [Landing] = []
+        var deletedSoFar = 0
+        for group in Self.lineGroups(touchedLines(countingLineStartedAtHigh: false)) {
+            var range = spanRange(ofLines: group)
+            var start = 0
+            var contentLength = 0
+            if group.upperBound < lineCount {
+                start = range.location - deletedSoFar
+                contentLength =
+                    storage.lineRange(group.upperBound).length
+                    - terminatorLength(ofLine: group.upperBound)
+            } else if group.lowerBound > 0 {
+                let above = group.lowerBound - 1
+                let terminator = terminatorLength(ofLine: above)
+                range = NSRange(
+                    location: range.location - terminator,
+                    length: range.length + terminator
+                )
+                start = storage.lineStarts[above] - deletedSoFar
+                contentLength = storage.lineRange(above).length - terminator
+            }
+            landings.append(Landing(lines: group, start: start, contentLength: contentLength))
+            deletedSoFar += range.length
+            edits.append(TextEdit(range: range, replacement: ""))
+        }
+        // Only an empty document deletes nothing; don't push an empty undo step.
+        guard deletedSoFar > 0 else { return }
+
+        // Cursors are sorted and never overlap, so the lines their `low` ends
+        // sit on are sorted too, and one pass over the runs finds each cursor's
+        // landing. The column comes from the head, which for a selection ending
+        // at a line start is column zero of the line that slides into the gap.
+        var targets: [Int] = []
+        var landing = 0
+        for cursor in before.all {
+            let lowLine = storage.lineIndex(containing: cursor.low)
+            while !landings[landing].lines.contains(lowLine) { landing += 1 }
+            let column =
+                cursor.head - storage.lineStarts[storage.lineIndex(containing: cursor.head)]
+            targets.append(landings[landing].start + min(column, landings[landing].contentLength))
+        }
+
+        endTypingGroup()
+        undoManager?.beginUndoGrouping()
+        replaceCharacters(in: edits)
+        undoManager?.setActionName("Delete Line")
+        undoManager?.endUndoGrouping()
+
+        selections = SelectionSet(
+            targets.map { Selection.caret(at: $0) },
+            primary: before.primaryIndex
+        )
+        needsDisplay = true
     }
 
     /// Rewrites runs of whole logical lines and maps every cursor through the
@@ -1463,6 +1548,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         case .deleteBackwardByWord: deleteByWord(-1)
         case .deleteForwardByWord: deleteByWord(+1)
         case .deleteToLineStart: deleteToLineStart(isRepeat: isRepeat)
+        case .deleteLine: deleteLines()
         case .findNext: findNext()
         case .findPrevious: findPrevious()
         case .addCursorAbove: addCursors(rowDelta: -1)

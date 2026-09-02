@@ -102,6 +102,7 @@ struct KeyBindings {
         bind(KeyChord(special: .backTab), to: .outdent)
         bind(KeyChord(character: "]", modifiers: [.command]), to: .indent)
         bind(KeyChord(character: "[", modifiers: [.command]), to: .outdent)
+        bind(KeyChord(character: "d", modifiers: [.command]), to: .deleteLine)
 
         // Backspace (the key labeled "delete" on Mac kbs). AppKit may report this
         // as `event.specialKey == .delete` OR as a bare character 0x7F depending
