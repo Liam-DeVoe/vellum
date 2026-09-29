@@ -255,6 +255,18 @@ struct MultiCursorTests {
         #expect(view.selectionRanges == carets([2, 6]))
     }
 
+    @Test @MainActor func lineBelowOpensAfterEachCursorsLineWhereverTheCursorSits() {
+        let view = editor("abc\ndef\r\nghi").editor
+        view.setSelections([
+            NSRange(location: 1, length: 0),
+            NSRange(location: 5, length: 2),
+            NSRange(location: 10, length: 0),
+        ])
+        view.execute(.insertLineBelow)
+        #expect(view.text == "abc\n\ndef\n\r\nghi\n")
+        #expect(view.selectionRanges == carets([4, 9, 15]))
+    }
+
     @Test @MainActor func typingOverSeveralSelectionsReplacesEachOfThem() {
         let view = editor("one two").editor
         view.setSelections([NSRange(location: 0, length: 3), NSRange(location: 4, length: 3)])

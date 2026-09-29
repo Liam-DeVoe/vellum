@@ -624,6 +624,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         }
     }
 
+    /// ⌘↩. TextEdit has no such command, so this follows VSCode: each cursor
+    /// gets a newline at the end of the logical line its head is on and becomes
+    /// a caret on the new empty line, dropping any selection.
+    private func insertLineBelow() {
+        editEachCursor { cursor in
+            let line = storage.lineIndex(containing: cursor.head)
+            let r = storage.lineRange(line)
+            let end = r.location + r.length - terminatorLength(ofLine: line)
+            return TextEdit(range: NSRange(location: end, length: 0), replacement: "\n")
+        }
+    }
+
     private func deleteBackward() {
         endTypingGroup()
         editEachCursor { cursor in
@@ -1539,6 +1551,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         case .movePageUp(let ext): movePage(-1, extending: ext)
         case .movePageDown(let ext): movePage(1, extending: ext)
         case .insertNewline: insertText("\n")
+        case .insertLineBelow: insertLineBelow()
         case .insertTab: insertText("\t")
         case .indentOrInsertTab: if hasSelection { indentSelection() } else { insertText("\t") }
         case .indent: indentSelection()

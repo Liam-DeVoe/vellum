@@ -20,6 +20,8 @@ enum EditorCommand: Equatable, Hashable {
 
     // Insertion.
     case insertNewline
+    /// ⌘↩. Opens a new line below each cursor's line, wherever on it the cursor sits.
+    case insertLineBelow
     case insertTab
     /// Tab key. Indents the selection if one is active, else inserts a literal tab.
     case indentOrInsertTab

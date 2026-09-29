@@ -426,6 +426,12 @@ struct vellumTests {
         #expect(bindings.command(for: keyEvent("[", [.command], keyCode: 33)) == .outdent)
     }
 
+    @Test @MainActor func commandReturnInsertsLineBelow() {
+        let bindings = KeyBindings()
+        #expect(bindings.command(for: keyEvent("\r", [.command], keyCode: 36)) == .insertLineBelow)
+        #expect(bindings.command(for: keyEvent("\u{3}", [.command], keyCode: 76)) == .insertLineBelow)
+    }
+
     @Test @MainActor func optionArrowsMatchPlainArrowsAndShiftVariantsAddCursors() {
         let bindings = KeyBindings()
         let up = "\u{F700}"

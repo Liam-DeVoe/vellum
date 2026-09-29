@@ -98,6 +98,8 @@ struct KeyBindings {
         bind(KeyChord(special: .enter), to: .insertNewline)
         bind(KeyChord(special: .carriageReturn, modifiers: [.shift]), to: .insertNewline)
         bind(KeyChord(special: .enter, modifiers: [.shift]), to: .insertNewline)
+        bind(KeyChord(special: .carriageReturn, modifiers: [.command]), to: .insertLineBelow)
+        bind(KeyChord(special: .enter, modifiers: [.command]), to: .insertLineBelow)
         bind(KeyChord(special: .tab), to: .indentOrInsertTab)
         bind(KeyChord(special: .backTab), to: .outdent)
         bind(KeyChord(character: "]", modifiers: [.command]), to: .indent)
