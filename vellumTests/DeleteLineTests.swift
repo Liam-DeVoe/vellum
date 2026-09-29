@@ -7,26 +7,6 @@ import Testing
 /// semantics follow VSCode's delete-line.
 struct DeleteLineTests {
 
-    private func carets(_ positions: [Int]) -> [NSRange] {
-        positions.map { NSRange(location: $0, length: 0) }
-    }
-
-    @MainActor
-    private func commandD() -> NSEvent {
-        NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.command],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "d",
-            charactersIgnoringModifiers: "d",
-            isARepeat: false,
-            keyCode: 2
-        )!
-    }
-
     // MARK: - One cursor
 
     @Test @MainActor func deletesTheCaretsLineAndKeepsTheColumn() {
@@ -138,7 +118,7 @@ struct DeleteLineTests {
         #expect(view.selectionRanges == carets([0]))
     }
 
-    // MARK: - Undo and keyboard
+    // MARK: - Undo
 
     @Test @MainActor func undoRestoresTheLineAndSelectsIt() {
         let ctx = LayoutFixture.editorInWindow(text: "alpha\nbeta\ngamma")
@@ -149,13 +129,5 @@ struct DeleteLineTests {
         view.undo(nil)
         #expect(view.text == "alpha\nbeta\ngamma")
         #expect(view.selectionRange == NSRange(location: 6, length: 5))
-    }
-
-    @Test @MainActor func commandDIsBoundToDeleteLine() {
-        let ctx = LayoutFixture.editorInWindow(text: "alpha\nbeta")
-        let view = ctx.editor
-        view.setCaret(0)
-        view.keyDown(with: commandD())
-        #expect(view.text == "beta")
     }
 }

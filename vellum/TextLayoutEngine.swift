@@ -16,6 +16,15 @@ struct VisualLine {
     let topY: CGFloat
     let baselineY: CGFloat
     let height: CGFloat
+
+    var contentEnd: Int { contentRange.end }
+
+    /// Affinity for a caret at `offset` on this row. The end of a row that
+    /// soft-wraps is the same offset as the start of the next row, and only
+    /// upstream keeps the caret here.
+    func affinity(at offset: Int) -> Affinity {
+        endsInSoftWrap && offset == contentEnd ? .upstream : .downstream
+    }
 }
 
 /// Turns the document into rows on demand.
@@ -58,9 +67,7 @@ final class TextLayoutEngine {
     var bottomInset: CGFloat
 
     private(set) var lineHeight: CGFloat = 0
-    private(set) var ascent: CGFloat = 0
-    private(set) var descent: CGFloat = 0
-    private(set) var leading: CGFloat = 0
+    private var ascent: CGFloat = 0
 
     private var attributes: [NSAttributedString.Key: Any] = [:]
 
@@ -131,7 +138,7 @@ final class TextLayoutEngine {
         let v = max(0, min(count - 1, index))
         let (line, segment) = wrap.locate(visual: v)
         let lineRange = storage.lineRange(line)
-        let content = contentRange(ofLine: line, lineRange: lineRange)
+        let content = storage.contentRange(ofLine: line)
         let starts = wrap.segmentStarts(ofLine: line)
         let segmentCount = starts.count
 
@@ -207,8 +214,7 @@ final class TextLayoutEngine {
     /// text container — see `containerX`.
     func xOffset(ofCharIndex charIndex: Int, inRow row: VisualLine) -> CGFloat {
         let lineStart = storage.lineStarts[row.logicalLine]
-        let contentEnd = row.contentRange.location + row.contentRange.length
-        let clamped = max(row.contentRange.location, min(contentEnd, charIndex))
+        let clamped = max(row.contentRange.location, min(row.contentEnd, charIndex))
         return containerX(
             CTLineGetOffsetForStringIndex(
                 ctLine(at: row.visualIndex),
@@ -216,6 +222,13 @@ final class TextLayoutEngine {
                 nil
             )
         )
+    }
+
+    /// Row-local x of a caret at `charIndex`. An upstream caret at the end of the
+    /// row sits after the row's full width rather than at the offset's own x.
+    func caretX(ofCharIndex charIndex: Int, affinity: Affinity, inRow row: VisualLine) -> CGFloat {
+        if affinity == .upstream && charIndex == row.contentEnd { return width(ofRow: row) }
+        return xOffset(ofCharIndex: charIndex, inRow: row)
     }
 
     /// Width of the glyphs on a row, as far as the container is concerned — see
@@ -242,9 +255,8 @@ final class TextLayoutEngine {
             ctLine(at: row.visualIndex),
             CGPoint(x: x, y: 0)
         )
-        let contentEnd = row.contentRange.location + row.contentRange.length
-        if raw == kCFNotFound { return contentEnd }
-        return max(row.contentRange.location, min(contentEnd, lineStart + raw))
+        if raw == kCFNotFound { return row.contentEnd }
+        return max(row.contentRange.location, min(row.contentEnd, lineStart + raw))
     }
 
     // MARK: - Change notification
@@ -306,7 +318,7 @@ final class TextLayoutEngine {
 
     private func measure(line: Int) {
         guard wrapWidth > 0 else { return }
-        let content = contentRange(ofLine: line)
+        let content = storage.contentRange(ofLine: line)
         guard content.length > 0 else {
             wrap.setSegments(ofLine: line, relativeStarts: [])
             return
@@ -347,7 +359,7 @@ final class TextLayoutEngine {
         var starts: [Int] = []
         storage.units.withUnsafeBufferPointer { buf in
             let base = content.location
-            let end = base + content.length
+            let end = content.end
             var rowStart = base
             while end - rowStart > columns {
                 let limit = rowStart + columns
@@ -392,7 +404,7 @@ final class TextLayoutEngine {
         var simple = true
         storage.units.withUnsafeBufferPointer { buf in
             var i = range.location
-            let end = range.location + range.length
+            let end = range.end
             while i < end {
                 let c = buf[i]
                 // Tabs advance to a stop rather than by a fixed amount, so they
@@ -405,26 +417,6 @@ final class TextLayoutEngine {
             }
         }
         return simple
-    }
-
-    /// The line without its terminator.
-    private func contentRange(ofLine line: Int) -> NSRange {
-        contentRange(ofLine: line, lineRange: storage.lineRange(line))
-    }
-
-    private func contentRange(ofLine line: Int, lineRange: NSRange) -> NSRange {
-        var length = lineRange.length
-        let end = lineRange.location + lineRange.length
-        if length > 0 {
-            let last = storage.character(at: end - 1)
-            if last == 0x0A {
-                length -= 1
-                if length > 0 && storage.character(at: end - 2) == 0x0D { length -= 1 }
-            } else if last == 0x0D {
-                length -= 1
-            }
-        }
-        return NSRange(location: lineRange.location, length: length)
     }
 
     // MARK: - CTLine construction
@@ -449,7 +441,7 @@ final class TextLayoutEngine {
 
     private func typesetter(forLogicalLine line: Int) -> CTTypesetter {
         if memoTypesetterLine == line, let existing = memoTypesetter { return existing }
-        let text = storage.substring(contentRange(ofLine: line))
+        let text = storage.substring(storage.contentRange(ofLine: line))
         let created = CTTypesetterCreateWithAttributedString(
             NSAttributedString(string: text, attributes: attributes)
         )
@@ -462,9 +454,7 @@ final class TextLayoutEngine {
 
     private func refreshFontMetrics() {
         ascent = font.ascender
-        descent = -font.descender
-        leading = font.leading
-        lineHeight = ascent + descent + leading
+        lineHeight = ascent - font.descender + font.leading
 
         // Core Text's default tab stops sit at 28pt — ~3.33 character widths in a
         // 14pt monospace font, which is neither a whole number of characters nor

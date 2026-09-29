@@ -105,38 +105,38 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         if let url = fileURL { write(to: url) } else { saveDocumentAs(sender) }
     }
 
-    @objc func saveDocumentAs(_ sender: Any?) { runSavePanel(then: nil) }
-
-    /// Presents the Save panel as a sheet. `completion` reports whether a file was
-    /// successfully written (false if the user cancelled or the write failed).
-    private func runSavePanel(then completion: ((Bool) -> Void)? = nil) {
-        guard let window = window else {
-            completion?(false)
-            return
-        }
+    @objc func saveDocumentAs(_ sender: Any?) {
+        guard let window = window else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue =
-            displayName.hasSuffix(".txt") ? displayName : "\(displayName).txt"
+        panel.nameFieldStringValue = suggestedFileName
         panel.allowedContentTypes = [.plainText]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [weak self] result in
-            guard let self = self, result == .OK, let url = panel.url else {
-                completion?(false)
-                return
-            }
+            guard let self = self, result == .OK, let url = panel.url else { return }
             self.write(to: url)
-            completion?(!self.isDirty)
         }
     }
 
-    private func write(to url: URL) {
+    /// The name a save prompt starts with: the window's name, as a `.txt` file.
+    private var suggestedFileName: String {
+        displayName.hasSuffix(".txt") ? displayName : "\(displayName).txt"
+    }
+
+    /// Writes the document to `url` and makes it the document's file. On failure,
+    /// shows the error and returns false, leaving the document as it was.
+    @discardableResult
+    private func write(to url: URL) -> Bool {
         do {
             try editor.text.write(to: url, atomically: true, encoding: .utf8)
-            fileURL = url
-            displayName = url.lastPathComponent
-            isDirty = false
-            updateWindowTitle()
-        } catch { NSAlert(error: error).runModal() }
+        } catch {
+            NSAlert(error: error).runModal()
+            return false
+        }
+        fileURL = url
+        displayName = url.lastPathComponent
+        isDirty = false
+        updateWindowTitle()
+        return true
     }
 
     // MARK: - Find / Replace actions (routed via responder chain)
@@ -145,20 +145,17 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
 
     @objc func performReplaceAction(_ sender: Any?) { showFindBar(replace: true) }
 
-    @objc func findNextAction(_ sender: Any?) {
-        if !findBarVisible {
-            showFindBar(replace: false)
-            return
-        }
-        editor.findNext()
-    }
+    @objc func findNextAction(_ sender: Any?) { stepFind(forward: true) }
 
-    @objc func findPreviousAction(_ sender: Any?) {
-        if !findBarVisible {
+    @objc func findPreviousAction(_ sender: Any?) { stepFind(forward: false) }
+
+    /// ⌘G / ⌘⇧G. With the find bar closed, this only opens it.
+    private func stepFind(forward: Bool) {
+        guard findBarVisible else {
             showFindBar(replace: false)
             return
         }
-        editor.findPrevious()
+        if forward { editor.findNext() } else { editor.findPrevious() }
     }
 
     private func showFindBar(replace: Bool) {
@@ -189,6 +186,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
     }
     func findBarReplaceAll(with replacement: String) { editor.replaceAllMatches(with: replacement) }
     func findBarDidDismiss() { hideFindBar() }
+    func findBarDidToggleReplace() { layoutContent() }
 
     // MARK: - Window delegate
 
@@ -226,25 +224,29 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         }
     }
 
+    /// Shows the keep-draft panel regardless of document state. See the
+    /// `VELLUM_KEEP_PANEL` hook in `AppDelegate`.
     func debugPresentKeepPanel() { presentKeepDraftSheet { _ in } }
 
     /// New, never-saved document — TextEdit's "keep this new document" panel, rebuilt
-    /// in `KeepDraftPanel`. Save → write (with chosen name/location/tags) then proceed;
+    /// in `KeepDraftPanel`. Save → write (with the chosen name and location) then proceed;
     /// Delete → discard then proceed; Cancel → keep editing.
     private func presentKeepDraftSheet(_ completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(true)
             return
         }
-        KeepDraftPanel.present(for: window, suggestedName: displayName) { [weak self] outcome in
+        KeepDraftPanel.present(
+            for: window,
+            documentName: displayName,
+            suggestedFileName: suggestedFileName
+        ) { [weak self] outcome in
             guard let self = self else {
                 completion(false)
                 return
             }
             switch outcome {
-            case .save(let url):
-                self.write(to: url)
-                completion(!self.isDirty)
+            case .save(let url): completion(self.write(to: url))
             case .delete: completion(true)
             case .cancel: completion(false)
             }
@@ -263,7 +265,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         alert.addButton(withTitle: "Save")  // rightmost, default
         alert.addButton(withTitle: "Cancel")  // middle
         let dontSave = alert.addButton(withTitle: "Don’t Save")  // far left
-        if #available(macOS 11.0, *) { dontSave.hasDestructiveAction = true }
+        dontSave.hasDestructiveAction = true
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self = self else {
                 completion(false)
@@ -271,8 +273,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
             }
             switch response {
             case .alertFirstButtonReturn:  // Save
-                self.write(to: url)
-                completion(!self.isDirty)
+                completion(self.write(to: url))
             case .alertThirdButtonReturn:  // Don't Save
                 completion(true)
             default: completion(false)  // Cancel

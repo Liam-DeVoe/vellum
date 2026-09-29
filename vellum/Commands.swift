@@ -2,7 +2,7 @@
 /// these; `EditorView.execute(_:)` dispatches. Adding a new action is a matter
 /// of adding a case here, a binding (if it should be keyboard-triggerable),
 /// and a branch in `execute`.
-enum EditorCommand: Equatable, Hashable {
+enum EditorCommand: Hashable {
     // Caret motion. `extending == true` is the shift-arrow flavor: anchor
     // stays put, head moves.
     case moveLeft(extending: Bool)

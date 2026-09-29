@@ -27,14 +27,7 @@ final class EditorPerformanceTests: XCTestCase {
     /// soft-wrap. Deterministic so runs are comparable across machines and
     /// commits.
     private static let corpus: String = {
-        var state: UInt64 = 0x5EED_F00D
-        func random(_ upperBound: Int) -> Int {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return Int((z ^ (z >> 31)) % UInt64(upperBound))
-        }
+        var rng = SplitMix64(state: 0x5EED_F00D)
         let words = [
             "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "vellum", "editor",
             "buffer", "caret", "glyph", "kerning", "ligature", "wrap", "layout", "index",
@@ -42,8 +35,8 @@ final class EditorPerformanceTests: XCTestCase {
         var text = ""
         text.reserveCapacity(4_500_000)
         for _ in 0..<25_000 {
-            for _ in 0..<(12 + random(28)) {
-                text += words[random(words.count)]
+            for _ in 0..<(12 + rng.int(28)) {
+                text += words[rng.int(words.count)]
                 text += " "
             }
             text += "\n\n"
@@ -112,19 +105,7 @@ final class EditorPerformanceTests: XCTestCase {
         /// Sends a key event through `keyDown`, the same path a real keystroke
         /// takes (binding lookup, then printable insertion).
         func type(_ character: String) {
-            let event = NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                characters: character,
-                charactersIgnoringModifiers: character,
-                isARepeat: false,
-                keyCode: 0
-            )!
-            editor.keyDown(with: event)
+            editor.keyDown(with: keyEvent(character))
         }
     }
 

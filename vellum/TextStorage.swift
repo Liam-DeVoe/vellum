@@ -63,7 +63,7 @@ final class TextStorage {
 
     func substring(_ range: NSRange) -> String {
         let lo = max(0, min(units.count, range.location))
-        let hi = max(lo, min(units.count, range.location + range.length))
+        let hi = max(lo, min(units.count, range.end))
         return String(decoding: units[lo..<hi], as: UTF16.self)
     }
 
@@ -72,6 +72,45 @@ final class TextStorage {
         let start = lineStarts[index]
         let end = index + 1 < lineStarts.count ? lineStarts[index + 1] : units.count
         return NSRange(location: start, length: end - start)
+    }
+
+    /// Length of the terminator ending logical line `index`: 2 for CRLF, 1 for a
+    /// lone LF or CR, and 0 for the last line, which never has one.
+    func terminatorLength(ofLine index: Int) -> Int {
+        terminatorLength(ofLineRange: lineRange(index))
+    }
+
+    /// Range of logical line `index` without its terminator.
+    func contentRange(ofLine index: Int) -> NSRange {
+        let range = lineRange(index)
+        return NSRange(
+            location: range.location,
+            length: range.length - terminatorLength(ofLineRange: range)
+        )
+    }
+
+    private func terminatorLength(ofLineRange range: NSRange) -> Int {
+        guard range.length > 0 else { return 0 }
+        switch units[range.end - 1] {
+        case 0x0A: return range.length > 1 && units[range.end - 2] == 0x0D ? 2 : 1
+        case 0x0D: return 1
+        default: return 0
+        }
+    }
+
+    /// Start of the character before `offset`, which must be positive. Steps back
+    /// two units when the unit before `offset` is a low surrogate, without
+    /// checking that a high surrogate precedes it.
+    func index(before offset: Int) -> Int {
+        let previous = offset - 1
+        return previous > 0 && UTF16.isTrailSurrogate(units[previous]) ? previous - 1 : previous
+    }
+
+    /// End of the character starting at `offset`, which must be less than
+    /// `length`. Steps forward two units when the unit at `offset` is a high
+    /// surrogate, without checking that a low surrogate follows.
+    func index(after offset: Int) -> Int {
+        offset + 1 < units.count && UTF16.isLeadSurrogate(units[offset]) ? offset + 2 : offset + 1
     }
 
     /// Logical line containing `offset`. An offset sitting exactly on a line
@@ -94,7 +133,7 @@ final class TextStorage {
     /// invalidate exactly that much of their own derived state.
     @discardableResult
     func replace(_ range: NSRange, with replacement: [UInt16]) -> ReplaceResult {
-        let oldEnd = range.location + range.length
+        let oldEnd = range.end
         let delta = replacement.count - range.length
 
         // Rescan a window of one whole line either side of the edit. The margin

@@ -20,6 +20,7 @@ func milliseconds(_ seconds: Double) -> String {
     String(format: "%8.3f ms", seconds * 1000)
 }
 
+/// Runs `body` `iterations` times and reports the fastest.
 @discardableResult
 func measure(_ label: String, iterations: Int = 5, _ body: () -> Void) -> Double {
     var best = Double.greatestFiniteMagnitude
@@ -30,9 +31,7 @@ func measure(_ label: String, iterations: Int = 5, _ body: () -> Void) -> Double
             best = min(best, CFAbsoluteTimeGetCurrent() - start)
         }
     }
-    let padded = label.padding(toLength: max(label.count, 46), withPad: " ", startingAt: 0)
-    print("  \(padded) \(milliseconds(best))")
-    fflush(stdout)
+    report(label, milliseconds(best))
     return best
 }
 
@@ -55,7 +54,8 @@ func residentMegabytes() -> Double {
 
 // MARK: - Corpus
 
-/// Deterministic, so runs are comparable across machines and commits.
+/// Deterministic, so runs are comparable across machines and commits. Mirrors
+/// `SplitMix64` in vellumTests/TestSupport.swift, which this can't import.
 struct SplitMix64 {
     var state: UInt64
     mutating func next() -> UInt64 {
@@ -177,8 +177,11 @@ final class Harness {
 }
 
 func runSuite(name: String, text: String) {
-    let lineCount = text.reduce(into: 0) { count, c in if c == "\n" { count += 1 } }
-    print("\n=== \(name): \(lineCount) lines, \(text.utf16.count) UTF-16 units ===")
+    // UTF-16 units rather than Characters, which pay for grapheme breaking
+    // across the whole corpus.
+    let units = text.utf16
+    let lineCount = units.reduce(into: 0) { count, unit in if unit == 0x0A { count += 1 } }
+    print("\n=== \(name): \(lineCount) lines, \(units.count) UTF-16 units ===")
 
     let harness = Harness()
     let before = residentMegabytes()
@@ -238,6 +241,35 @@ func runSuite(name: String, text: String) {
         harness.editor.execute(.moveToDocumentEnd(extending: false))
     }
 
+    // Line operations. Their cost should follow the lines touched, never the
+    // lines in the document.
+    harness.editor.setCaret(harness.editor.textLength / 2)
+    for _ in 0..<49 { harness.editor.execute(.addCursorBelow) }
+    measure("indent at 50 cursors (edit + repaint)") {
+        harness.editor.execute(.indent)
+        harness.repaint()
+    }
+    measure("outdent at 50 cursors (edit + repaint)") {
+        harness.editor.execute(.outdent)
+        harness.repaint()
+    }
+    measure("delete line at 50 cursors (edit + repaint)", iterations: 3) {
+        harness.editor.execute(.deleteLine)
+        harness.repaint()
+    }
+    harness.editor.execute(.collapseCursors)
+
+    harness.editor.setCaret(harness.editor.textLength / 2)
+    for _ in 0..<1000 { harness.editor.execute(.moveDown(extending: true)) }
+    measure("indent 1,000 selected rows (edit + repaint)") {
+        harness.editor.execute(.indent)
+        harness.repaint()
+    }
+    measure("outdent 1,000 selected rows (edit + repaint)") {
+        harness.editor.execute(.outdent)
+        harness.repaint()
+    }
+
     measure("select all", iterations: 10) { harness.editor.selectAll(nil) }
     measure("repaint with whole document selected") { harness.repaint() }
     harness.editor.setCaret(0)
@@ -258,7 +290,7 @@ func runSuite(name: String, text: String) {
     harness.scrollTo(fraction: 1.0)
     measure("repaint at end of document") { harness.repaint() }
 
-    measure("resize window (re-wrap)", iterations: 3) {
+    measure("resize editor width (re-wrap)", iterations: 3) {
         harness.editor.setFrameSize(
             NSSize(width: viewportWidth - 120, height: harness.editor.frame.height)
         )
@@ -270,7 +302,12 @@ func runSuite(name: String, text: String) {
 
 // MARK: - Entry point
 
-var arguments = Array(CommandLine.arguments.dropFirst())
+func fail(_ message: String, status: Int32) -> Never {
+    FileHandle.standardError.write("\(message)\n".data(using: .utf8)!)
+    exit(status)
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
 var includeHuge = false
 var explicitFile: String?
 
@@ -281,18 +318,17 @@ while index < arguments.count {
         includeHuge = true
     case "--file":
         index += 1
-        if index < arguments.count { explicitFile = arguments[index] }
+        guard index < arguments.count else { fail("--file needs a path", status: 2) }
+        explicitFile = arguments[index]
     default:
-        FileHandle.standardError.write("unknown argument: \(arguments[index])\n".data(using: .utf8)!)
-        exit(2)
+        fail("unknown argument: \(arguments[index])", status: 2)
     }
     index += 1
 }
 
 if let path = explicitFile {
     guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
-        FileHandle.standardError.write("could not read \(path)\n".data(using: .utf8)!)
-        exit(1)
+        fail("could not read \(path)", status: 1)
     }
     runSuite(name: (path as NSString).lastPathComponent, text: text)
 } else {

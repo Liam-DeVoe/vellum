@@ -20,6 +20,10 @@ AppDelegate                  (lifecycle, menu bar, document tracking)
         │     ├── TextLayoutEngine   (rows, on demand)
         │     │     └── WrapIndex    (visual ↔ logical mapping)
         │     ├── SelectionSet       (every cursor, sorted/merged)
+        │     ├── EditBatch          (one undoable edit across every cursor)
+        │     ├── LineOperations     (indent / outdent / delete-line planning)
+        │     ├── SearchIndex        (find matches, patched on every edit)
+        │     ├── CaretLayers        (blinking carets + drop caret)
         │     ├── KeyBindings → EditorCommand
         │     └── WordBoundary
         └── FindBar
@@ -27,7 +31,7 @@ AppDelegate                  (lifecycle, menu bar, document tracking)
 
 Each component's contract and invariants are doc comments at its definition — read those before touching it. Decisions that span files:
 
-- **Every text mutation goes through `EditorView.replaceCharacters(in:primary:coalescable:)`.** Don't add a second mutation path.
+- **Every text mutation goes through `EditorView.replaceCharacters(in:primary:actionName:coalescable:)`.** Don't add a second mutation path.
 - Multi-cursor follows VSCode, since TextEdit has none. Find/replace deliberately collapses to one cursor, as VSCode's does.
 - IME / dead-key composition is not implemented (see `keyDown`).
 

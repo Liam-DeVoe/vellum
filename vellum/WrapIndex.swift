@@ -34,8 +34,6 @@ final class WrapIndex {
         counts = [Int32](repeating: 1, count: max(1, lineCount))
     }
 
-    var lineCount: Int { counts.count }
-
     var totalVisualLines: Int {
         if isIdentity { return counts.count }
         ensureTree()

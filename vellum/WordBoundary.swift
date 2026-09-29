@@ -1,12 +1,5 @@
 import Foundation
 
-/// Caret affinity at a soft-wrap boundary. The same UTF-16 offset can sit at the
-/// end of one visual line and the start of the next; affinity says which.
-enum Affinity {
-    case upstream  // visually at the end of the previous line
-    case downstream  // visually at the start of the next line (default)
-}
-
 private let wordCharSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
 
 private func isWordChar(_ c: unichar) -> Bool {
@@ -97,15 +90,6 @@ private func nextWordRun(
     return WordRun(start: start, end: end, cls: cls, beyond: beyond)
 }
 
-/// End of a logical line's text, with its terminator excluded.
-private func lineContentEnd(in text: TextStorage, line: Int) -> Int {
-    let range = text.lineRange(line)
-    var end = range.location + range.length
-    if end > range.location && text.character(at: end - 1) == 0x0A { end -= 1 }
-    if end > range.location && text.character(at: end - 1) == 0x0D { end -= 1 }
-    return end
-}
-
 // MARK: - Movement and deletion
 
 /// Where ⌥→ (direction +1) or ⌥← (direction -1) puts a caret at `index`.
@@ -136,10 +120,10 @@ func wordBoundary(in text: TextStorage, from index: Int, direction: Int, multicu
         if caret == text.lineRange(line).location {
             guard line > 0 else { return caret }
             line -= 1
-            caret = lineContentEnd(in: text, line: line)
+            caret = text.contentRange(ofLine: line).end
         }
         let lineStart = text.lineRange(line).location
-        let contentEnd = lineContentEnd(in: text, line: line)
+        let contentEnd = text.contentRange(ofLine: line).end
         var run = previousWordRun(
             in: text,
             before: caret,
@@ -157,13 +141,13 @@ func wordBoundary(in text: TextStorage, from index: Int, direction: Int, multicu
         return run?.start ?? lineStart
     }
 
-    if caret >= lineContentEnd(in: text, line: line) {
+    if caret >= text.contentRange(ofLine: line).end {
         guard line + 1 < text.lineCount else { return caret }
         line += 1
         caret = text.lineRange(line).location
     }
     let lineStart = text.lineRange(line).location
-    let contentEnd = lineContentEnd(in: text, line: line)
+    let contentEnd = text.contentRange(ofLine: line).end
     var run = nextWordRun(in: text, from: caret, lineStart: lineStart, contentEnd: contentEnd)
     if let r = run, r.isLoneSeparatorNextToWord {
         run = nextWordRun(in: text, from: r.end, lineStart: lineStart, contentEnd: contentEnd)
@@ -188,16 +172,13 @@ func deleteWordRange(in text: TextStorage, from index: Int, direction: Int) -> N
     let caret = max(0, min(n, index))
     let line = text.lineIndex(containing: caret)
     let lineStart = text.lineRange(line).location
-    let contentEnd = lineContentEnd(in: text, line: line)
+    let contentEnd = text.contentRange(ofLine: line).end
 
     if direction < 0 {
         guard caret > lineStart else {
             // Column 0: take just the terminator above, joining the two lines.
             guard caret > 0 else { return NSRange(location: caret, length: 0) }
-            var start = caret - 1
-            if text.character(at: start) == 0x0A, start > 0, text.character(at: start - 1) == 0x0D {
-                start -= 1
-            }
+            let start = caret - text.terminatorLength(ofLine: line - 1)
             return NSRange(location: start, length: caret - start)
         }
         var start = min(caret, contentEnd)
@@ -218,14 +199,8 @@ func deleteWordRange(in text: TextStorage, from index: Int, direction: Int) -> N
     guard caret < contentEnd else {
         // End of line: the terminator, plus whatever indents the line below.
         guard caret < n else { return NSRange(location: caret, length: 0) }
-        var end = caret
-        if text.character(at: end) == 0x0D {
-            end += 1
-            if end < n && text.character(at: end) == 0x0A { end += 1 }
-        } else {
-            end += 1
-        }
-        let stop = lineContentEnd(in: text, line: text.lineIndex(containing: end))
+        var end = text.lineRange(line).end
+        let stop = text.contentRange(ofLine: line + 1).end
         while end < stop && isWhitespace(text.character(at: end)) { end += 1 }
         return NSRange(location: caret, length: end - caret)
     }

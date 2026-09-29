@@ -3,8 +3,8 @@ import AppKit
 /// A faithful re-creation of TextEdit's "keep this new document" panel — the prompt
 /// shown when closing a never-saved document. AppKit exposes no way to reproduce
 /// `NSDocument`'s built-in version (app icon + title + Save-As form + a bottom-left
-/// Delete), so the whole sheet is hand-built here. The app is no longer sandboxed,
-/// so we resolve a destination URL ourselves and write to it directly.
+/// Delete), so the whole sheet is hand-built here. The app isn't sandboxed, so the
+/// panel resolves a destination URL itself and the caller writes to it directly.
 final class KeepDraftPanel: NSObject {
 
     enum Outcome {
@@ -15,15 +15,22 @@ final class KeepDraftPanel: NSObject {
 
     /// Presents the panel as a sheet on `parent`. `completion` fires exactly once with
     /// the user's choice. The instance keeps itself alive until then.
+    ///
+    /// `documentName` goes in the title; `suggestedFileName` prefills the Save As field.
     static func present(
         for parent: NSWindow,
-        suggestedName: String,
+        documentName: String,
+        suggestedFileName: String,
         completion: @escaping (Outcome) -> Void
-    ) { KeepDraftPanel(suggestedName: suggestedName).run(on: parent, completion: completion) }
+    ) {
+        KeepDraftPanel(documentName: documentName, suggestedFileName: suggestedFileName)
+            .run(on: parent, completion: completion)
+    }
 
     // MARK: - State
 
-    private let displayName: String
+    private let documentName: String
+    private let suggestedFileName: String
     private var selectedDirectory: URL
 
     private let nameField = NSTextField()
@@ -39,8 +46,9 @@ final class KeepDraftPanel: NSObject {
     private let margin: CGFloat = 20
     private let fieldLeading: CGFloat = 176
 
-    private init(suggestedName: String) {
-        displayName = suggestedName
+    private init(documentName: String, suggestedFileName: String) {
+        self.documentName = documentName
+        self.suggestedFileName = suggestedFileName
         selectedDirectory =
             FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
@@ -97,7 +105,7 @@ final class KeepDraftPanel: NSObject {
         icon.imageScaling = .scaleProportionallyUpOrDown
 
         let title = wrappingLabel(
-            "Do you want to keep this new document “\(displayName)”?",
+            "Do you want to keep this new document “\(documentName)”?",
             font: .systemFont(ofSize: 13, weight: .bold)
         )
         title.alignment = .center
@@ -108,7 +116,6 @@ final class KeepDraftPanel: NSObject {
             font: .systemFont(ofSize: 11)
         )
         subtitle.alignment = .center
-        subtitle.textColor = .labelColor
 
         let saveAsLabel = formLabel("Save As:")
         configureNameField()
@@ -116,10 +123,11 @@ final class KeepDraftPanel: NSObject {
         configureWherePopUp()
         let whereBrowse = makeBrowseButton()
 
-        let separator = makeSeparator()
+        let separator = NSBox()
+        separator.boxType = .separator
 
         let deleteButton = makeButton("Delete", action: #selector(deleteClicked))
-        if #available(macOS 11.0, *) { deleteButton.hasDestructiveAction = true }
+        deleteButton.hasDestructiveAction = true
         let cancelButton = makeButton("Cancel", action: #selector(cancelClicked))
         cancelButton.keyEquivalent = "\u{1b}"
         let saveButton = makeButton("Save", action: #selector(saveClicked))
@@ -167,15 +175,13 @@ final class KeepDraftPanel: NSObject {
             whereBrowse.trailingAnchor.constraint(
                 equalTo: content.trailingAnchor,
                 constant: -margin
-            ), whereBrowse.centerYAnchor.constraint(equalTo: wherePopUp.centerYAnchor),
+            ),
+            whereBrowse.centerYAnchor.constraint(equalTo: wherePopUp.centerYAnchor),
             whereBrowse.widthAnchor.constraint(equalToConstant: 22),
 
             separator.topAnchor.constraint(equalTo: wherePopUp.bottomAnchor, constant: 16),
             separator.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: margin),
-            separator.trailingAnchor.constraint(
-                equalTo: content.trailingAnchor,
-                constant: -margin
-            ),
+            separator.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
 
             deleteButton.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 14),
             deleteButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: margin),
@@ -184,11 +190,13 @@ final class KeepDraftPanel: NSObject {
             saveButton.trailingAnchor.constraint(
                 equalTo: content.trailingAnchor,
                 constant: -margin
-            ), saveButton.centerYAnchor.constraint(equalTo: deleteButton.centerYAnchor),
+            ),
+            saveButton.centerYAnchor.constraint(equalTo: deleteButton.centerYAnchor),
             cancelButton.trailingAnchor.constraint(
                 equalTo: saveButton.leadingAnchor,
                 constant: -12
-            ), cancelButton.centerYAnchor.constraint(equalTo: deleteButton.centerYAnchor),
+            ),
+            cancelButton.centerYAnchor.constraint(equalTo: deleteButton.centerYAnchor),
         ])
 
         return content
@@ -197,7 +205,7 @@ final class KeepDraftPanel: NSObject {
     // MARK: - Control configuration
 
     private func configureNameField() {
-        nameField.stringValue = displayName.hasSuffix(".txt") ? displayName : "\(displayName).txt"
+        nameField.stringValue = suggestedFileName
         nameField.isEditable = true
         nameField.isBordered = true
         nameField.bezelStyle = .roundedBezel
@@ -229,9 +237,12 @@ final class KeepDraftPanel: NSObject {
         }
 
         addFolder(selected)
-        for dir in [.desktopDirectory, .documentDirectory, .downloadsDirectory]
-            as [FileManager.SearchPathDirectory]
-        { if let url = fm.urls(for: dir, in: .userDomainMask).first { addFolder(url) } }
+        let standard: [FileManager.SearchPathDirectory] = [
+            .desktopDirectory, .documentDirectory, .downloadsDirectory,
+        ]
+        for dir in standard {
+            if let url = fm.urls(for: dir, in: .userDomainMask).first { addFolder(url) }
+        }
         addFolder(fm.homeDirectoryForCurrentUser)
 
         menu.addItem(.separator())
@@ -264,7 +275,6 @@ final class KeepDraftPanel: NSObject {
         let label = NSTextField(labelWithString: string)
         label.font = .systemFont(ofSize: 13)
         label.alignment = .right
-        label.textColor = .labelColor
         return label
     }
 
@@ -272,16 +282,7 @@ final class KeepDraftPanel: NSObject {
         let label = NSTextField(wrappingLabelWithString: string)
         label.font = font
         label.isSelectable = false
-        label.isEditable = false
-        label.drawsBackground = false
-        label.isBordered = false
         return label
-    }
-
-    private func makeSeparator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        return box
     }
 
     private func makeButton(_ title: String, action: Selector) -> NSButton {
@@ -349,7 +350,7 @@ final class KeepDraftPanel: NSObject {
             + "current contents."
         alert.addButton(withTitle: "Replace")
         alert.addButton(withTitle: "Cancel")
-        if #available(macOS 11.0, *) { alert.buttons.first?.hasDestructiveAction = true }
+        alert.buttons.first?.hasDestructiveAction = true
         return alert.runModal() == .alertFirstButtonReturn
     }
 }

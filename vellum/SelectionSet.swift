@@ -77,7 +77,7 @@ struct SelectionSet: Equatable {
     /// the document.
     func indices(intersecting span: NSRange) -> Range<Int> {
         let lo = span.location
-        let hi = span.location + span.length
+        let hi = span.end
         var a = 0
         var b = all.count
         while a < b {

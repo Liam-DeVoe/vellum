@@ -10,39 +10,38 @@ struct KeyChord: Hashable {
         case character(String)
     }
     let key: Key
-    let modifiersRaw: UInt
-
-    var modifiers: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifiersRaw) }
+    /// Only command, option, shift and control; everything else is masked off.
+    let modifiers: NSEvent.ModifierFlags
 
     init(special: NSEvent.SpecialKey, modifiers: NSEvent.ModifierFlags = []) {
-        self.key = .special(special)
-        self.modifiersRaw = modifiers.intersection(Self.relevantMask).rawValue
+        self.init(key: .special(special), modifiers: modifiers)
     }
 
     init(character: String, modifiers: NSEvent.ModifierFlags = []) {
-        self.key = .character(character.lowercased())
-        self.modifiersRaw = modifiers.intersection(Self.relevantMask).rawValue
+        self.init(key: .character(character.lowercased()), modifiers: modifiers)
     }
 
-    /// Build a chord from a live event. Returns `nil` for events that don't
-    /// carry a usable key (rare).
-    static func from(_ event: NSEvent) -> KeyChord? {
-        let mods = event.modifierFlags.intersection(relevantMask)
-        if let sk = event.specialKey {
-            return KeyChord(key: .special(sk), modifiersRaw: mods.rawValue)
+    /// The chord a key event carries, or `nil` if it has no usable key (rare).
+    init?(_ event: NSEvent) {
+        if let special = event.specialKey {
+            self.init(special: special, modifiers: event.modifierFlags)
+        } else if let chars = event.charactersIgnoringModifiers, !chars.isEmpty {
+            self.init(character: chars, modifiers: event.modifierFlags)
+        } else {
+            return nil
         }
-        if let chars = event.charactersIgnoringModifiers, !chars.isEmpty {
-            return KeyChord(key: .character(chars.lowercased()), modifiersRaw: mods.rawValue)
-        }
-        return nil
     }
 
-    private init(key: Key, modifiersRaw: UInt) {
+    private init(key: Key, modifiers: NSEvent.ModifierFlags) {
         self.key = key
-        self.modifiersRaw = modifiersRaw
+        self.modifiers = modifiers.intersection([.command, .option, .shift, .control])
     }
 
-    private static let relevantMask: NSEvent.ModifierFlags = [.command, .option, .shift, .control]
+    // `ModifierFlags` is Equatable but not Hashable.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(modifiers.rawValue)
+    }
 }
 
 /// Maps key chords to editor commands. Initialised with macOS-ish defaults;
@@ -53,7 +52,7 @@ struct KeyBindings {
     init() { installDefaults() }
 
     func command(for event: NSEvent) -> EditorCommand? {
-        guard let chord = KeyChord.from(event) else { return nil }
+        guard let chord = KeyChord(event) else { return nil }
         return map[chord]
     }
 
@@ -124,9 +123,8 @@ struct KeyBindings {
         bind(KeyChord(special: .deleteForward, modifiers: [.option]), to: .deleteForwardByWord)
     }
 
-    /// Bind both the bare chord (no shift) and its shift variant to the same
-    /// motion command, with `extending` toggled. Saves a lot of boilerplate
-    /// for the motion table.
+    /// Binds the chord to `command(false)` and its shifted variant to
+    /// `command(true)`, the selection-extending flavor.
     private mutating func bindMotion(
         _ key: NSEvent.SpecialKey,
         modifiers: NSEvent.ModifierFlags = [],

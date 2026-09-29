@@ -7,6 +7,9 @@ protocol FindBarDelegate: AnyObject {
     func findBarReplaceCurrent(with replacement: String)
     func findBarReplaceAll(with replacement: String)
     func findBarDidDismiss()
+    /// The replace row was shown or hidden from inside the bar, so its height
+    /// changed. The bar lays out its own contents but not its frame.
+    func findBarDidToggleReplace()
 }
 
 /// Horizontal bar shown above the editor. Holds the find field (always) and an
@@ -16,8 +19,8 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
 
     weak var delegate: FindBarDelegate?
 
-    let findField = NSSearchField()
-    let replaceField = NSSearchField()
+    private let findField = NSSearchField()
+    private let replaceField = NSSearchField()
     private let prevButton = NSButton()
     private let nextButton = NSButton()
     private let countLabel = NSTextField(labelWithString: "")
@@ -142,72 +145,50 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
 
     // MARK: - Layout
 
+    private let pad: CGFloat = 10
+    private let controlHeight: CGFloat = 22
+
     override func layout() {
         super.layout()
-        let w = bounds.width
-        let h = bounds.height
-        let pad: CGFloat = 10
-        let buttonW: CGFloat = 24
-        let countW: CGFloat = 80
-        let replaceToggleW: CGFloat = 78
-        let doneW: CGFloat = 58
-        let fieldH: CGFloat = 22
-        // Vertically center the controls within the (top) find row.
-        let rowMidY = h - rowHeight / 2
-        let fieldY = rowMidY - fieldH / 2
-
-        separator.frame = NSRect(x: 0, y: 0, width: w, height: 1)
-
-        // Find row, laid out right-to-left.
-        var x = w - pad
-        doneButton.frame = NSRect(x: x - doneW, y: fieldY, width: doneW, height: fieldH)
-        x -= doneW + pad
-        toggleReplaceButton.frame = NSRect(
-            x: x - replaceToggleW,
-            y: fieldY,
-            width: replaceToggleW,
-            height: fieldH
+        separator.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
+        layoutRow(
+            0,
+            field: findField,
+            trailing: [
+                [(doneButton, 58)],
+                [(toggleReplaceButton, 78)],
+                [(countLabel, 80)],
+                [(nextButton, 24), (prevButton, 24)],
+            ]
         )
-        x -= replaceToggleW + pad
-        countLabel.frame = NSRect(x: x - countW, y: fieldY, width: countW, height: fieldH)
-        x -= countW + pad
-        nextButton.frame = NSRect(x: x - buttonW, y: fieldY, width: buttonW, height: fieldH)
-        x -= buttonW
-        prevButton.frame = NSRect(x: x - buttonW, y: fieldY, width: buttonW, height: fieldH)
-        x -= buttonW + pad
-        // The window has no minimum width, so the text fields are what gives: they
-        // shrink to nothing and let the buttons run off the left edge rather than
-        // taking a negative width.
-        findField.frame = NSRect(x: pad, y: fieldY, width: max(0, x - pad), height: fieldH)
-
-        // Replace row (below find).
         if isReplaceVisible {
-            let replaceMidY = h - rowHeight - rowHeight / 2
-            let replaceY = replaceMidY - fieldH / 2
-            var rx = w - pad
-            let replaceAllW: CGFloat = 96
-            let replaceW: CGFloat = 78
-            replaceAllButton.frame = NSRect(
-                x: rx - replaceAllW,
-                y: replaceY,
-                width: replaceAllW,
-                height: fieldH
-            )
-            rx -= replaceAllW + pad
-            replaceButton.frame = NSRect(
-                x: rx - replaceW,
-                y: replaceY,
-                width: replaceW,
-                height: fieldH
-            )
-            rx -= replaceW + pad
-            replaceField.frame = NSRect(
-                x: pad,
-                y: replaceY,
-                width: max(0, rx - pad),
-                height: fieldH
+            layoutRow(
+                1,
+                field: replaceField,
+                trailing: [[(replaceAllButton, 96)], [(replaceButton, 78)]]
             )
         }
+    }
+
+    /// Lays out row `row` (0 is the top one). `trailing` is placed right to left
+    /// from the right margin as groups of (view, width): views within a group sit
+    /// flush, and groups are `pad` apart. `field` takes whatever is left.
+    ///
+    /// The window has no minimum width, so the field is what gives: it shrinks to
+    /// nothing and lets the buttons run off the left edge rather than taking a
+    /// negative width.
+    private func layoutRow(_ row: Int, field: NSView, trailing: [[(NSView, CGFloat)]]) {
+        let rowMidY = bounds.height - rowHeight * (CGFloat(row) + 0.5)
+        let y = rowMidY - controlHeight / 2
+        var x = bounds.width - pad
+        for group in trailing {
+            for (view, width) in group {
+                x -= width
+                view.frame = NSRect(x: x, y: y, width: width, height: controlHeight)
+            }
+            x -= pad
+        }
+        field.frame = NSRect(x: pad, y: y, width: max(0, x - pad), height: controlHeight)
     }
 
     // MARK: - State
@@ -230,7 +211,7 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
             delegate?.findBarQueryChanged(to: prefill)
         }
         window?.makeFirstResponder(findField)
-        if let editor = findField.currentEditor() { editor.selectAll(nil) }
+        findField.currentEditor()?.selectAll(nil)
     }
 
     // MARK: - Actions
@@ -238,7 +219,10 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
     @objc private func prevTapped() { delegate?.findBarPrevious() }
     @objc private func nextTapped() { delegate?.findBarNext() }
     @objc private func doneTapped() { delegate?.findBarDidDismiss() }
-    @objc private func toggleReplaceTapped() { isReplaceVisible.toggle() }
+    @objc private func toggleReplaceTapped() {
+        isReplaceVisible.toggle()
+        delegate?.findBarDidToggleReplace()
+    }
     @objc private func replaceTapped() {
         delegate?.findBarReplaceCurrent(with: replaceField.stringValue)
     }

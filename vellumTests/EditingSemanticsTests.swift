@@ -7,41 +7,6 @@ import Testing
 /// behind. All three follow TextEdit.
 struct EditingSemanticsTests {
 
-    // MARK: - Helpers
-
-    /// A point inside the row that renders `index`, in the editor's coordinates.
-    @MainActor
-    private func point(in view: EditorView, atCharIndex index: Int) -> CGPoint? {
-        guard let rect = view.caretRect(atCharIndex: index) else {
-            Issue.record("no caret rect at offset \(index)")
-            return nil
-        }
-        return CGPoint(x: rect.midX, y: rect.midY)
-    }
-
-    @MainActor
-    private func shiftClick(_ view: EditorView, atCharIndex index: Int) {
-        guard let local = point(in: view, atCharIndex: index) else { return }
-        let inWindow = view.convert(local, to: nil)
-        guard
-            let event = NSEvent.mouseEvent(
-                with: .leftMouseDown,
-                location: inWindow,
-                modifierFlags: [.shift],
-                timestamp: 0,
-                windowNumber: view.window?.windowNumber ?? 0,
-                context: nil,
-                eventNumber: 0,
-                clickCount: 1,
-                pressure: 1
-            )
-        else {
-            Issue.record("could not synthesise a mouse event")
-            return
-        }
-        view.mouseDown(with: event)
-    }
-
     /// Rows the selection highlight actually paints on, by visual row index.
     @MainActor
     private func highlightedRows(_ view: EditorView) -> [Int] {
@@ -59,11 +24,11 @@ struct EditingSemanticsTests {
         #expect(view.visualRowCount == 3)
 
         view.setCaret(7)
-        shiftClick(view, atCharIndex: 6)
+        click(view, atCharIndex: 6, modifiers: [.shift])
         #expect(view.selectionRange == NSRange(location: 6, length: 1))
         #expect(highlightedRows(view) == [1])
 
-        shiftClick(view, atCharIndex: 0)
+        click(view, atCharIndex: 0, modifiers: [.shift])
         #expect(view.selectionRange == NSRange(location: 0, length: 7))
         #expect(highlightedRows(view) == [0, 1])
     }
@@ -72,7 +37,7 @@ struct EditingSemanticsTests {
         let ctx = LayoutFixture.editorInWindow(text: "one two three")
         let view = ctx.editor
         view.setSelection(NSRange(location: 4, length: 3))  // anchor 4, head 7
-        shiftClick(view, atCharIndex: 12)
+        click(view, atCharIndex: 12, modifiers: [.shift])
         #expect(view.selectionRange == NSRange(location: 4, length: 8))
     }
 
@@ -140,28 +105,10 @@ struct EditingSemanticsTests {
         let ctx = LayoutFixture.editorInWindow(text: "alpha\n")
         let view = ctx.editor
         view.setCaret(6)
-        view.keyDown(with: backspaceEvent(modifiers: [.command], isARepeat: true))
+        view.keyDown(with: keyEvent("\u{7F}", [.command], keyCode: 51, isARepeat: true))
         #expect(view.text == "alpha\n")
-        view.keyDown(with: backspaceEvent(modifiers: [.command], isARepeat: false))
+        view.keyDown(with: keyEvent("\u{7F}", [.command], keyCode: 51))
         #expect(view.text == "alpha")
-    }
-
-    private func backspaceEvent(
-        modifiers: NSEvent.ModifierFlags,
-        isARepeat: Bool
-    ) -> NSEvent {
-        NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\u{7F}",
-            charactersIgnoringModifiers: "\u{7F}",
-            isARepeat: isARepeat,
-            keyCode: 51
-        )!
     }
 
     // MARK: - Undo selects what it restored
@@ -170,8 +117,8 @@ struct EditingSemanticsTests {
         let ctx = LayoutFixture.editorInWindow(text: "abc")
         let view = ctx.editor
         view.setCaret(3)
-        view.keyDown(with: characterEvent("d"))
-        view.keyDown(with: characterEvent("e"))
+        view.keyDown(with: keyEvent("d"))
+        view.keyDown(with: keyEvent("e"))
         #expect(view.text == "abcde")
 
         view.undo(nil)
@@ -208,7 +155,7 @@ struct EditingSemanticsTests {
         let ctx = LayoutFixture.editorInWindow(text: "abc")
         let view = ctx.editor
         view.setCaret(3)
-        view.keyDown(with: characterEvent("d"))
+        view.keyDown(with: keyEvent("d"))
         view.undo(nil)
         #expect(view.text == "abc")
 
@@ -233,7 +180,7 @@ struct EditingSemanticsTests {
         let ctx = LayoutFixture.editorInWindow(text: "hello world")
         let view = ctx.editor
         view.setSelection(NSRange(location: 6, length: 5))
-        view.replaceCharacters(in: view.selectionRange, with: "there")
+        view.pasteText("there")
         #expect(view.text == "hello there")
 
         view.undo(nil)
@@ -276,20 +223,5 @@ struct EditingSemanticsTests {
         view.undo(nil)
         #expect(view.text == "one\ntwo\nthree\n")
         #expect(view.selectionRange == NSRange(location: 0, length: 14))
-    }
-
-    private func characterEvent(_ characters: String) -> NSEvent {
-        NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: false,
-            keyCode: 0
-        )!
     }
 }

@@ -1,5 +1,12 @@
 import Foundation
 
+/// Caret affinity at a soft-wrap boundary. The same UTF-16 offset can sit at the
+/// end of one visual line and the start of the next; affinity says which.
+enum Affinity {
+    case upstream  // visually at the end of the previous line
+    case downstream  // visually at the start of the next line (default)
+}
+
 /// Value type that owns "where the cursor is" — both endpoints, soft-wrap
 /// affinity, and the x-position preserved across vertical motion. All mutation
 /// of selection state in the editor goes through this struct, which keeps the
@@ -23,7 +30,6 @@ struct Selection: Equatable {
 
     var range: NSRange { NSRange(location: min(anchor, head), length: abs(anchor - head)) }
     var isCaret: Bool { anchor == head }
-    var caret: Int { head }
     var low: Int { min(anchor, head) }
     var high: Int { max(anchor, head) }
 
@@ -32,5 +38,13 @@ struct Selection: Equatable {
         s.anchor = max(0, min(length, s.anchor))
         s.head = max(0, min(length, s.head))
         return s
+    }
+}
+
+extension Selection {
+    /// A forward selection of `range`, with no remembered column. Declared here
+    /// rather than in the struct body so the memberwise initializer survives.
+    init(_ range: NSRange, affinity: Affinity = .downstream) {
+        self.init(anchor: range.location, head: range.end, affinity: affinity, preferredX: nil)
     }
 }

@@ -9,9 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///
     /// The tests run inside the real app (`TEST_HOST` in the project settings),
     /// so without this a test run opens a document window and takes over the
-    /// keyboard on whatever machine it's running on. UI tests drive the app for
-    /// real and are deliberately excluded — they set their own launch
-    /// environment rather than this variable.
+    /// keyboard on whatever machine it's running on.
     private var isHostingUnitTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
@@ -24,15 +22,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // untitled document when nothing was opened. Deferred a runloop turn so any
         // pending open Apple Event is processed first, regardless of delivery order.
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.controllers.isEmpty else { return }
-            self.newDocument(nil)
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        if ProcessInfo.processInfo.environment["VELLUM_KEEP_PANEL"] != nil {
-            DispatchQueue.main.async { [weak self] in
-                self?.controllers.first?.debugPresentKeepPanel()
+            guard let self = self else { return }
+            if self.controllers.isEmpty { self.newDocument(nil) }
+            // Debug hook: launching with `VELLUM_KEEP_PANEL` set shows the keep-draft
+            // panel on the first window straight away.
+            if ProcessInfo.processInfo.environment["VELLUM_KEEP_PANEL"] != nil {
+                self.controllers.first?.debugPresentKeepPanel()
             }
         }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -61,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Review Changes…")  // rightmost, default
         alert.addButton(withTitle: "Cancel")  // middle
         let discard = alert.addButton(withTitle: "Discard Changes")  // far left
-        if #available(macOS 11.0, *) { discard.hasDestructiveAction = true }
+        discard.hasDestructiveAction = true
 
         switch alert.runModal() {
         case .alertFirstButtonReturn:  // Review Changes…
@@ -185,160 +183,107 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Menu
 
     private func installMainMenu() {
+        let appMenu = menu(
+            "",
+            item("About Vellum", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Hide Vellum", #selector(NSApplication.hide(_:)), "h"),
+            item(
+                "Hide Others",
+                #selector(NSApplication.hideOtherApplications(_:)),
+                "h",
+                [.command, .option]
+            ),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
+            .separator(),
+            item("Quit Vellum", #selector(NSApplication.terminate(_:)), "q")
+        )
+
+        let fileMenu = menu(
+            "File",
+            item("New", #selector(newDocument(_:)), "n"),
+            item("Open…", #selector(openDocument(_:)), "o"),
+            .separator(),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+            item("Save", #selector(EditorWindowController.saveDocument(_:)), "s"),
+            item(
+                "Save As…",
+                #selector(EditorWindowController.saveDocumentAs(_:)),
+                "S",
+                [.command, .shift]
+            )
+        )
+
+        let findMenu = menu(
+            "Find",
+            item("Find…", #selector(EditorWindowController.performFindAction(_:)), "f"),
+            item(
+                "Find and Replace…",
+                #selector(EditorWindowController.performReplaceAction(_:)),
+                "f",
+                [.command, .option]
+            ),
+            item("Find Next", #selector(EditorWindowController.findNextAction(_:)), "g"),
+            item(
+                "Find Previous",
+                #selector(EditorWindowController.findPreviousAction(_:)),
+                "G",
+                [.command, .shift]
+            )
+        )
+
+        let editMenu = menu(
+            "Edit",
+            item("Undo", #selector(EditorView.undo(_:)), "z"),
+            item("Redo", #selector(EditorView.redo(_:)), "Z", [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            submenuItem(findMenu)
+        )
+
+        let fontMenu = menu(
+            "Font",
+            item("Bigger", #selector(EditorView.makeTextBigger(_:)), "+"),
+            item("Smaller", #selector(EditorView.makeTextSmaller(_:)), "-"),
+            item("Reset", #selector(EditorView.resetFontSize(_:)), "0")
+        )
+        let formatMenu = menu("Format", submenuItem(fontMenu))
+
         let main = NSMenu()
-
-        // App menu
-        let appItem = NSMenuItem()
-        main.addItem(appItem)
-        let appMenu = NSMenu()
-        appMenu.addItem(
-            withTitle: "About Vellum",
-            action: #selector(NSApp.orderFrontStandardAboutPanel(_:)),
-            keyEquivalent: ""
-        )
-        appMenu.addItem(.separator())
-        appMenu.addItem(
-            withTitle: "Hide Vellum",
-            action: #selector(NSApp.hide(_:)),
-            keyEquivalent: "h"
-        )
-        let hideOthers = NSMenuItem(
-            title: "Hide Others",
-            action: #selector(NSApp.hideOtherApplications(_:)),
-            keyEquivalent: "h"
-        )
-        hideOthers.keyEquivalentModifierMask = [.command, .option]
-        appMenu.addItem(hideOthers)
-        appMenu.addItem(
-            withTitle: "Show All",
-            action: #selector(NSApp.unhideAllApplications(_:)),
-            keyEquivalent: ""
-        )
-        appMenu.addItem(.separator())
-        appMenu.addItem(
-            withTitle: "Quit Vellum",
-            action: #selector(NSApp.terminate(_:)),
-            keyEquivalent: "q"
-        )
-        appItem.submenu = appMenu
-
-        // File menu
-        let fileItem = NSMenuItem()
-        main.addItem(fileItem)
-        let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "New", action: #selector(newDocument(_:)), keyEquivalent: "n")
-        fileMenu.addItem(
-            withTitle: "Open…",
-            action: #selector(openDocument(_:)),
-            keyEquivalent: "o"
-        )
-        fileMenu.addItem(.separator())
-        fileMenu.addItem(
-            withTitle: "Close",
-            action: #selector(NSWindow.performClose(_:)),
-            keyEquivalent: "w"
-        )
-        fileMenu.addItem(
-            withTitle: "Save",
-            action: #selector(EditorWindowController.saveDocument(_:)),
-            keyEquivalent: "s"
-        )
-        let saveAs = NSMenuItem(
-            title: "Save As…",
-            action: #selector(EditorWindowController.saveDocumentAs(_:)),
-            keyEquivalent: "S"
-        )
-        saveAs.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(saveAs)
-        fileItem.submenu = fileMenu
-
-        // Edit menu
-        let editItem = NSMenuItem()
-        main.addItem(editItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(
-            withTitle: "Undo",
-            action: #selector(EditorView.undo(_:)),
-            keyEquivalent: "z"
-        )
-        let redo = NSMenuItem(
-            title: "Redo",
-            action: #selector(EditorView.redo(_:)),
-            keyEquivalent: "Z"
-        )
-        redo.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(redo)
-        editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(
-            withTitle: "Paste",
-            action: #selector(NSText.paste(_:)),
-            keyEquivalent: "v"
-        )
-        editMenu.addItem(
-            withTitle: "Select All",
-            action: #selector(NSText.selectAll(_:)),
-            keyEquivalent: "a"
-        )
-
-        editMenu.addItem(.separator())
-        let findSubmenuItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
-        let findSubmenu = NSMenu(title: "Find")
-        findSubmenu.addItem(
-            withTitle: "Find…",
-            action: #selector(EditorWindowController.performFindAction(_:)),
-            keyEquivalent: "f"
-        )
-        let replaceItem = NSMenuItem(
-            title: "Find and Replace…",
-            action: #selector(EditorWindowController.performReplaceAction(_:)),
-            keyEquivalent: "f"
-        )
-        replaceItem.keyEquivalentModifierMask = [.command, .option]
-        findSubmenu.addItem(replaceItem)
-        findSubmenu.addItem(
-            withTitle: "Find Next",
-            action: #selector(EditorWindowController.findNextAction(_:)),
-            keyEquivalent: "g"
-        )
-        let findPrev = NSMenuItem(
-            title: "Find Previous",
-            action: #selector(EditorWindowController.findPreviousAction(_:)),
-            keyEquivalent: "G"
-        )
-        findPrev.keyEquivalentModifierMask = [.command, .shift]
-        findSubmenu.addItem(findPrev)
-        findSubmenuItem.submenu = findSubmenu
-        editMenu.addItem(findSubmenuItem)
-
-        editItem.submenu = editMenu
-
-        // Format menu
-        let formatItem = NSMenuItem()
-        main.addItem(formatItem)
-        let formatMenu = NSMenu(title: "Format")
-        let fontSubmenuItem = NSMenuItem(title: "Font", action: nil, keyEquivalent: "")
-        let fontSubmenu = NSMenu(title: "Font")
-        fontSubmenu.addItem(
-            withTitle: "Bigger",
-            action: #selector(EditorView.makeTextBigger(_:)),
-            keyEquivalent: "+"
-        )
-        fontSubmenu.addItem(
-            withTitle: "Smaller",
-            action: #selector(EditorView.makeTextSmaller(_:)),
-            keyEquivalent: "-"
-        )
-        fontSubmenu.addItem(
-            withTitle: "Reset",
-            action: #selector(EditorView.resetFontSize(_:)),
-            keyEquivalent: "0"
-        )
-        fontSubmenuItem.submenu = fontSubmenu
-        formatMenu.addItem(fontSubmenuItem)
-        formatItem.submenu = formatMenu
-
+        for submenu in [appMenu, fileMenu, editMenu, formatMenu] {
+            let topLevel = NSMenuItem()
+            topLevel.submenu = submenu
+            main.addItem(topLevel)
+        }
         NSApp.mainMenu = main
+    }
+
+    /// A menu item sent up the responder chain (no target).
+    private func item(
+        _ title: String,
+        _ action: Selector,
+        _ keyEquivalent: String = "",
+        _ modifiers: NSEvent.ModifierFlags = .command
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+
+    private func menu(_ title: String, _ items: NSMenuItem...) -> NSMenu {
+        let menu = NSMenu(title: title)
+        for item in items { menu.addItem(item) }
+        return menu
+    }
+
+    /// An item that opens `submenu`, titled after it.
+    private func submenuItem(_ submenu: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
     }
 }

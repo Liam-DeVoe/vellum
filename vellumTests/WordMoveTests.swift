@@ -22,7 +22,12 @@ struct WordMoveTests {
         let caret = units.firstIndex(of: 0x7C)!  // "|"
         units.remove(at: caret)
         let storage = TextStorage(String(decoding: units, as: UTF16.self))
-        let target = wordBoundary(in: storage, from: caret, direction: direction, multicursor: multicursor)
+        let target = wordBoundary(
+            in: storage,
+            from: caret,
+            direction: direction,
+            multicursor: multicursor
+        )
         units.insert(0x7C, at: target)
         return String(decoding: units, as: UTF16.self)
     }
@@ -111,10 +116,18 @@ struct WordMoveTests {
             NSRange(location: 22, length: 0),
         ])
         ctx.editor.execute(.moveLeftByWord(extending: false))
-        #expect(ctx.editor.selectionRanges == [NSRange(location: 8, length: 0), NSRange(location: 19, length: 0)])
+        #expect(
+            ctx.editor.selectionRanges == [
+                NSRange(location: 8, length: 0), NSRange(location: 19, length: 0),
+            ]
+        )
         // Two cursors, so the comma is not skipped on the way to `False`.
         ctx.editor.execute(.moveLeftByWord(extending: false))
-        #expect(ctx.editor.selectionRanges == [NSRange(location: 6, length: 0), NSRange(location: 17, length: 0)])
+        #expect(
+            ctx.editor.selectionRanges == [
+                NSRange(location: 6, length: 0), NSRange(location: 17, length: 0),
+            ]
+        )
     }
 
     @Test @MainActor func editorExtendsSelectionByWord() {

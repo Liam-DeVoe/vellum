@@ -84,7 +84,6 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        setupCaretLayer()
         registerForDraggedTypes([.fileURL])
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -162,70 +161,21 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Caret
 
-    /// Carets rendered as sublayers so we can fade opacity on the compositor
-    /// instead of toggling on/off in `draw(_:)`. Matches TextEdit's smooth
-    /// pulse rather than a hard blink.
-    ///
-    /// One layer per visible cursor, reused across updates. Only the cursors on
-    /// screen get one, so a document full of cursors costs a viewport's worth of
-    /// layers rather than a document's worth.
-    private var caretLayers: [CALayer] = []
-    private static let caretAnimationKey = "caretPulse"
-    private static let caretFadeDuration: CFTimeInterval = 1.06
-
-    private func setupCaretLayer() {
-        caretLayers = [makeCaretLayer()]
-    }
-
-    private func makeCaretLayer() -> CALayer {
-        let l = CALayer()
-        l.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
-        l.isHidden = true
-        l.backgroundColor = caretColorForCurrentAppearance()
-        layer?.addSublayer(l)
-        return l
-    }
-
-    private func caretColorForCurrentAppearance() -> CGColor {
-        var cg: CGColor = NSColor.textInsertionPointColor.cgColor
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            cg = NSColor.textInsertionPointColor.cgColor
-        }
-        return cg
-    }
+    private lazy var carets = CaretLayers(view: self)
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        let color = caretColorForCurrentAppearance()
-        for l in caretLayers { l.backgroundColor = color }
+        carets.appearanceDidChange()
     }
 
-    /// Re-position the caret layers and (re)start their pulse so every caret is
-    /// fully visible immediately after motion / typing / focus change.
+    /// Re-positions the caret layers and restarts their pulse, so every caret
+    /// is fully visible immediately after motion, typing or a focus change.
     ///
     /// A cursor with a selection gets no caret, following TextEdit; with several
     /// cursors that rule applies to each one separately.
     private func updateCaret() {
         let active = window?.isKeyWindow == true && window?.firstResponder === self
-        let rects = active ? visibleCaretRects() : []
-        guard !rects.isEmpty else {
-            for l in caretLayers {
-                l.isHidden = true
-                l.removeAnimation(forKey: Self.caretAnimationKey)
-            }
-            return
-        }
-        while caretLayers.count < rects.count { caretLayers.append(makeCaretLayer()) }
-        for (i, l) in caretLayers.enumerated() {
-            if i < rects.count {
-                l.isHidden = false
-                l.frame = rects[i]
-            } else {
-                l.isHidden = true
-                l.removeAnimation(forKey: Self.caretAnimationKey)
-            }
-        }
-        startCaretAnimation(count: rects.count)
+        carets.show(at: active ? visibleCaretRects() : [])
     }
 
     /// Caret rectangles for the cursors on screen, in document order.
@@ -246,30 +196,6 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         }
         return rects
     }
-
-    /// Restarts the pulse on the first `count` caret layers. They are all given
-    /// the same animation with the same start time, so every caret in the
-    /// document blinks in phase.
-    private func startCaretAnimation(count: Int) {
-        let anim = CAKeyframeAnimation(keyPath: "opacity")
-        // Long hold-on, brief fade-out, hold-off, fade-in. Mirrors TextEdit's
-        // pulse: most of the cycle the caret is fully visible.
-        anim.values = [1.0, 1.0, 0.0, 0.0, 1.0]
-        anim.keyTimes = [0.0, 0.45, 0.55, 0.95, 1.0]
-        anim.timingFunctions = [
-            CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeInEaseOut),
-            CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .easeInEaseOut),
-        ]
-        anim.duration = Self.caretFadeDuration
-        anim.repeatCount = .infinity
-        anim.beginTime = CACurrentMediaTime()
-        for l in caretLayers.prefix(count) {
-            l.removeAnimation(forKey: Self.caretAnimationKey)
-            l.add(anim, forKey: Self.caretAnimationKey)
-        }
-    }
-
-    private func resetBlink() { updateCaret() }
 
     // MARK: - Drawing
 
@@ -292,14 +218,14 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         let rows = engine.visualRange(intersecting: dirtyRect)
         guard !rows.isEmpty else { return }
 
-        if !searchMatches.isEmpty {
-            for i in visibleMatchIndices(rows: rows) {
+        if !search.matches.isEmpty {
+            for i in search.indices(intersecting: charSpan(ofRows: rows)) {
                 let color: NSColor =
-                    (i == currentMatchIndex)
+                    (i == search.currentIndex)
                     ? NSColor.systemOrange.withAlphaComponent(0.55)
                     : NSColor.systemYellow.withAlphaComponent(0.35)
                 color.setFill()
-                for rect in rowRects(for: searchMatches[i], rows: rows) { rect.fill() }
+                for rect in rowRects(for: search.matches[i], rows: rows) { rect.fill() }
             }
         }
 
@@ -342,7 +268,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         let first = engine.visualLine(at: rows.lowerBound)
         let last = engine.visualLine(at: rows.upperBound - 1)
         let lo = first.range.location
-        let hi = last.range.location + last.range.length
+        let hi = last.range.end
         return NSRange(location: lo, length: hi - lo)
     }
 
@@ -350,13 +276,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         guard engine.visualLineCount > 0 else { return nil }
         let v = engine.visualIndex(forCharIndex: index, affinity: affinity)
         let row = engine.visualLine(at: v)
-        let contentEnd = row.contentRange.location + row.contentRange.length
-        let x: CGFloat
-        if affinity == .upstream && index == contentEnd {
-            x = engine.width(ofRow: row)
-        } else {
-            x = engine.xOffset(ofCharIndex: index, inRow: row)
-        }
+        let x = engine.caretX(ofCharIndex: index, affinity: affinity, inRow: row)
         return CGRect(x: horizontalPadding + x, y: row.topY, width: 2, height: row.height)
     }
 
@@ -364,13 +284,13 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     func rowRects(for range: NSRange, rows: Range<Int>) -> [CGRect] {
         guard range.length > 0 else { return [] }
         let start = range.location
-        let end = range.location + range.length
+        let end = range.end
         var rects: [CGRect] = []
         for v in rows {
             let row = engine.visualLine(at: v)
             let rowStart = row.range.location
-            let rowEnd = row.range.location + row.range.length
-            let contentEnd = row.contentRange.location + row.contentRange.length
+            let rowEnd = row.range.end
+            let contentEnd = row.contentEnd
             if rowEnd <= start || rowStart > end { continue }
             if row.range.length == 0 && rowStart == end { continue }
             let x1 = engine.xOffset(ofCharIndex: max(start, rowStart), inRow: row)
@@ -398,213 +318,76 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return rects
     }
 
-    /// Indices into `searchMatches` that could show up on the given rows. The
-    /// list is sorted, so this is a binary search rather than a filter — the
-    /// difference between painting a screenful and walking a million matches.
-    private func visibleMatchIndices(rows: Range<Int>) -> Range<Int> {
-        guard !searchMatches.isEmpty, !rows.isEmpty else { return 0..<0 }
-        let span = charSpan(ofRows: rows)
-        let lo = span.location
-        let hi = span.location + span.length
-
-        var a = 0
-        var b = searchMatches.count
-        while a < b {
-            let mid = (a + b) / 2
-            if searchMatches[mid].location + searchMatches[mid].length <= lo {
-                a = mid + 1
-            } else {
-                b = mid
-            }
-        }
-        var end = a
-        while end < searchMatches.count && searchMatches[end].location < hi { end += 1 }
-        return a..<end
-    }
-
     // MARK: - Editing (with coalesced undo)
-
-    /// One replacement. A multi-cursor command produces one of these per cursor
-    /// and hands the lot to `replaceCharacters(in:primary:coalescable:)`.
-    struct TextEdit {
-        let range: NSRange
-        let replacement: String
-
-        /// An edit that changes nothing. Cursors that have nothing to do — a
-        /// backspace at offset zero — contribute one of these, which is what
-        /// keeps them alive through the batch and correctly placed afterwards.
-        var isNoOp: Bool { range.length == 0 && replacement.isEmpty }
-    }
 
     func replaceCharacters(in range: NSRange, with replacement: String, coalescable: Bool = false) {
         replaceCharacters(
-            in: [TextEdit(range: range, replacement: replacement)],
+            in: [Edit(range: range, replacement: replacement)],
             coalescable: coalescable
         )
     }
 
     /// The single entry point for changing the text.
     ///
-    /// Edits may arrive in any order and may overlap: two cursors on one line
-    /// both deleting back to its start produce ranges that nest. They are sorted
-    /// and unioned here, then applied back to front, so no edit ever runs against
-    /// offsets a previous one has already moved.
-    ///
-    /// The whole batch is one undo step. It registers a single inverse operation
+    /// The whole batch is one undo step, named `actionName` if given and after
+    /// what the edits do otherwise. It registers a single inverse operation
     /// covering every edit, hands the layout engine one line range per edit,
     /// keeps the search index in step, and fires `onChange` once at the end.
-    /// Afterwards each cursor is a caret just past what its own edit inserted.
-    func replaceCharacters(in edits: [TextEdit], primary: Int = 0, coalescable: Bool = false) {
-        let (normalized, primaryEdit) = Self.merged(
-            edits.map { TextEdit(range: clampedRange($0.range), replacement: $0.replacement) },
-            primary: primary
-        )
-        // Nothing to do at all. Bailing keeps a keystroke that changes nothing
-        // from pushing an empty step onto the undo stack.
-        guard normalized.contains(where: { !$0.isNoOp }) else { return }
+    /// Afterwards each cursor is a caret just past what its own edit inserted;
+    /// see `EditBatch` for how overlapping edits combine.
+    func replaceCharacters(
+        in edits: [Edit],
+        primary: Int = 0,
+        actionName: String? = nil,
+        coalescable: Bool = false
+    ) {
+        let batch = EditBatch(edits, primary: primary, documentLength: storage.length)
+        // Bailing keeps a keystroke that changes nothing from pushing an empty
+        // step onto the undo stack.
+        guard !batch.isNoOp else { return }
 
         if !coalescable { endTypingGroup() }
-
-        // Everything the undo needs, in one pass. `inverted` is in the
-        // coordinates the document will have once the batch has been applied;
-        // `restored` is where the replaced text sits once the undo has run,
-        // which is simply where it is now.
-        var inverted: [TextEdit] = []
-        var restored: [NSRange] = []
-        var carets: [Selection] = []
-        var removedAnything = false
-        var insertedAnything = false
-        var shift = 0
-        for edit in normalized {
-            let removed = storage.substring(edit.range)
-            let insertedLength = edit.replacement.utf16.count
-            removedAnything = removedAnything || !removed.isEmpty
-            insertedAnything = insertedAnything || insertedLength > 0
-            inverted.append(
-                TextEdit(
-                    range: NSRange(location: edit.range.location + shift, length: insertedLength),
-                    replacement: removed
-                )
-            )
-            restored.append(edit.range)
-            carets.append(.caret(at: edit.range.location + shift + insertedLength))
-            shift += insertedLength - edit.range.length
-        }
 
         if let undo = undoManager {
             // The editor owns undo grouping: multi-edit commands open their own
             // group, and any other edit gets one group per call here. Without
             // this, registration relies on the window undo manager's per-event
             // grouping — and throws under the tests' groupsByEvent = false
-            // manager, where no group is ever opened implicitly.
-            let opensGroup = undo.groupingLevel == 0
+            // manager, where no group is ever opened implicitly. A named edit
+            // always gets a group of its own, so the name covers exactly it.
+            let opensGroup = undo.groupingLevel == 0 || actionName != nil
             if opensGroup { undo.beginUndoGrouping() }
             defer { if opensGroup { undo.endUndoGrouping() } }
+            // Undo and redo select what they put back, which is where TextEdit
+            // leaves the selection: the replaced text sits where it is now once
+            // the inverse has run. Text that was only removed restores nothing,
+            // so that cursor collapses to a caret at the removal point.
+            let inverse = batch.inverse(in: storage)
+            let restored = batch.edits.map(\.range)
             undo.registerUndo(withTarget: self) { target in
-                target.replaceCharacters(in: inverted, primary: primaryEdit)
-                target.selectRestored(restored, primary: primaryEdit)
+                target.replaceCharacters(in: inverse, primary: batch.primary)
+                target.setSelections(restored, primary: batch.primary)
             }
-            if !removedAnything {
-                undo.setActionName("Typing")
-            } else if !insertedAnything {
-                undo.setActionName("Delete")
-            } else {
-                undo.setActionName("Replace")
-            }
+            undo.setActionName(actionName ?? batch.defaultActionName)
         }
 
-        for edit in normalized.reversed() {
+        let carets = batch.caretsAfter.map { Selection.caret(at: $0) }
+        for edit in batch.edits.reversed() {
             let result = storage.replace(edit.range, with: edit.replacement)
             engine.applyEdit(result)
-            updateSearchMatches(
-                replacing: edit.range,
-                withLength: edit.replacement.utf16.count
-            )
+            searchDidReplace(edit.range, withLength: edit.replacement.utf16.count)
         }
 
-        selections = SelectionSet(carets, primary: primaryEdit)
+        selections = SelectionSet(carets, primary: batch.primary)
         layoutDidChange()
-        resetBlink()
+        updateCaret()
         scrollCaretIntoView()
         onChange?()
     }
 
-    /// Sorts edits by position and unions any that overlap, concatenating their
-    /// replacements. Returns where the primary cursor's edit ended up.
-    private static func merged(
-        _ edits: [TextEdit],
-        primary: Int
-    ) -> ([TextEdit], Int) {
-        guard edits.count > 1 else { return (edits, 0) }
-        let primary = max(0, min(edits.count - 1, primary))
-        var order = Array(edits.indices)
-        order.sort { a, b in
-            let x = edits[a].range
-            let y = edits[b].range
-            if x.location != y.location { return x.location < y.location }
-            if x.length != y.length { return x.length < y.length }
-            return a < b
-        }
-
-        var result: [TextEdit] = []
-        var primaryOut = 0
-        var i = 0
-        while i < order.count {
-            let location = edits[order[i]].range.location
-            var end = location + edits[order[i]].range.length
-            var replacement = edits[order[i]].replacement
-            var groupHasPrimary = order[i] == primary
-            var j = i + 1
-            while j < order.count && edits[order[j]].range.location < end {
-                let next = edits[order[j]]
-                end = max(end, next.range.location + next.range.length)
-                replacement += next.replacement
-                if order[j] == primary { groupHasPrimary = true }
-                j += 1
-            }
-            if groupHasPrimary { primaryOut = result.count }
-            result.append(
-                TextEdit(
-                    range: NSRange(location: location, length: end - location),
-                    replacement: replacement
-                )
-            )
-            i = j
-        }
-        return (result, primaryOut)
-    }
-
-    /// Highlights what an undo or redo just put back, which is where TextEdit
-    /// leaves the selection. An operation that only removed text restores
-    /// nothing, so that cursor collapses to a caret at the removal point. A
-    /// multi-cursor edit restores every one of its cursors.
-    private func selectRestored(_ ranges: [NSRange], primary: Int) {
-        selections = SelectionSet(
-            ranges.map {
-                Selection(
-                    anchor: $0.location,
-                    head: $0.location + $0.length,
-                    affinity: .downstream,
-                    preferredX: nil
-                )
-            },
-            primary: primary
-        )
-        .clamped(to: textLength)
-        resetBlink()
-        scrollCaretIntoView()
-        needsDisplay = true
-    }
-
-    private func clampedRange(_ range: NSRange) -> NSRange {
-        let lo = max(0, min(storage.length, range.location))
-        let hi = max(lo, min(storage.length, range.location + range.length))
-        return NSRange(location: lo, length: hi - lo)
-    }
-
     /// Runs one edit per cursor as a single undo step. Cursors with nothing to do
     /// return a no-op edit rather than dropping out, so they survive the batch.
-    private func editEachCursor(coalescable: Bool = false, _ editFor: (Selection) -> TextEdit) {
+    private func editEachCursor(coalescable: Bool = false, _ editFor: (Selection) -> Edit) {
         replaceCharacters(
             in: selections.all.map(editFor),
             primary: selections.primaryIndex,
@@ -620,7 +403,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             && str.unicodeScalars.first.map { $0.value >= 0x20 && $0.value != 0x09 } == true
         if isSingleChar { extendTypingGroup() }
         editEachCursor(coalescable: isSingleChar) {
-            TextEdit(range: $0.range, replacement: str)
+            Edit(range: $0.range, replacement: str)
         }
     }
 
@@ -630,49 +413,40 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private func insertLineBelow() {
         editEachCursor { cursor in
             let line = storage.lineIndex(containing: cursor.head)
-            let r = storage.lineRange(line)
-            let end = r.location + r.length - terminatorLength(ofLine: line)
-            return TextEdit(range: NSRange(location: end, length: 0), replacement: "\n")
+            let end = storage.contentRange(ofLine: line).end
+            return Edit(range: NSRange(location: end, length: 0), replacement: "\n")
+        }
+    }
+
+    /// Deletes at every cursor: its selection if it has one, else the range
+    /// `rangeAtCaret` picks around its caret, or nothing when that is nil.
+    private func deleteAtEachCursor(_ rangeAtCaret: (Selection) -> NSRange?) {
+        // Ended here rather than left to `replaceCharacters`, which returns
+        // early when no cursor has anything to delete.
+        endTypingGroup()
+        editEachCursor { cursor in
+            guard cursor.isCaret else { return Edit(range: cursor.range, replacement: "") }
+            guard let range = rangeAtCaret(cursor) else { return .noOp(at: cursor.head) }
+            return Edit(range: range, replacement: "")
         }
     }
 
     private func deleteBackward() {
-        endTypingGroup()
-        editEachCursor { cursor in
-            guard cursor.isCaret else { return TextEdit(range: cursor.range, replacement: "") }
-            guard cursor.head > 0 else { return Self.noOp(at: cursor.head) }
-            var start = cursor.head - 1
-            let c = storage.character(at: start)
-            if (0xDC00...0xDFFF).contains(c) && start > 0 { start -= 1 }
-            return TextEdit(
-                range: NSRange(location: start, length: cursor.head - start),
-                replacement: ""
-            )
+        deleteAtEachCursor { cursor in
+            guard cursor.head > 0 else { return nil }
+            return NSRange(storage.index(before: cursor.head)..<cursor.head)
         }
     }
 
     private func deleteForward() {
-        endTypingGroup()
-        editEachCursor { cursor in
-            guard cursor.isCaret else { return TextEdit(range: cursor.range, replacement: "") }
-            guard cursor.head < storage.length else { return Self.noOp(at: cursor.head) }
-            var len = 1
-            let c = storage.character(at: cursor.head)
-            if (0xD800...0xDBFF).contains(c) && cursor.head + 1 < storage.length { len = 2 }
-            return TextEdit(
-                range: NSRange(location: cursor.head, length: len),
-                replacement: ""
-            )
+        deleteAtEachCursor { cursor in
+            guard cursor.head < storage.length else { return nil }
+            return NSRange(cursor.head..<storage.index(after: cursor.head))
         }
     }
 
     private func deleteByWord(_ direction: Int) {
-        endTypingGroup()
-        editEachCursor { cursor in
-            guard cursor.isCaret else { return TextEdit(range: cursor.range, replacement: "") }
-            let range = deleteWordRange(in: storage, from: cursor.head, direction: direction)
-            return TextEdit(range: range, replacement: "")
-        }
+        deleteAtEachCursor { deleteWordRange(in: storage, from: $0.head, direction: direction) }
     }
 
     /// ⌘⌫. Clears the line back to its start, and on a line that is already
@@ -683,51 +457,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// there; without the gate the same held press would go on to eat the
     /// lines above it.
     private func deleteToLineStart(isRepeat: Bool) {
-        endTypingGroup()
-        editEachCursor { cursor in
-            guard cursor.isCaret else { return TextEdit(range: cursor.range, replacement: "") }
+        deleteAtEachCursor { cursor in
             let v = engine.visualIndex(forCharIndex: cursor.head, affinity: cursor.affinity)
             let rowStart = engine.visualLine(at: v).range.location
-            if rowStart < cursor.head {
-                return TextEdit(
-                    range: NSRange(location: rowStart, length: cursor.head - rowStart),
-                    replacement: ""
-                )
-            }
-            guard !isRepeat, cursor.head > 0, isOnAnEmptyLine(cursor.head) else {
-                return Self.noOp(at: cursor.head)
-            }
-            var start = cursor.head - 1
-            let c = storage.character(at: start)
-            if (0xDC00...0xDFFF).contains(c) && start > 0 { start -= 1 }
-            return TextEdit(
-                range: NSRange(location: start, length: cursor.head - start),
-                replacement: ""
-            )
+            if rowStart < cursor.head { return NSRange(rowStart..<cursor.head) }
+            guard !isRepeat, cursor.head > 0, isOnAnEmptyLine(cursor.head) else { return nil }
+            return NSRange(storage.index(before: cursor.head)..<cursor.head)
         }
-    }
-
-    private static func noOp(at position: Int) -> TextEdit {
-        TextEdit(range: NSRange(location: position, length: 0), replacement: "")
     }
 
     /// True when the logical line holding `position` has nothing but a terminator.
     private func isOnAnEmptyLine(_ position: Int) -> Bool {
-        let line = storage.lineIndex(containing: position)
-        return storage.lineRange(line).length == terminatorLength(ofLine: line)
-    }
-
-    /// Length of the terminator ending logical line `line`: 0 on the last line,
-    /// 2 for CRLF, 1 otherwise.
-    private func terminatorLength(ofLine line: Int) -> Int {
-        let r = storage.lineRange(line)
-        guard r.length > 0 else { return 0 }
-        let last = storage.character(at: r.location + r.length - 1)
-        guard last == 0x0A || last == 0x0D else { return 0 }
-        let crlf =
-            last == 0x0A && r.length > 1
-            && storage.character(at: r.location + r.length - 2) == 0x0D
-        return crlf ? 2 : 1
+        storage.contentRange(ofLine: storage.lineIndex(containing: position)).length == 0
     }
 
     // MARK: - Typing coalescing
@@ -770,15 +511,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// cursor.
     func setSelection(_ range: NSRange, affinity: Affinity = .downstream) {
         endTypingGroup()
-        let n = textLength
-        selections = SelectionSet(
-            Selection(
-                anchor: max(0, min(n, range.location)),
-                head: max(0, min(n, range.location + range.length)),
-                affinity: affinity,
-                preferredX: nil
-            )
-        )
+        selections = SelectionSet(Selection(range, affinity: affinity).clamped(to: textLength))
         afterSelectionChange()
     }
 
@@ -786,18 +519,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// they come back sorted and merged.
     func setSelections(_ ranges: [NSRange], primary: Int = 0) {
         endTypingGroup()
-        selections = SelectionSet(
-            ranges.map {
-                Selection(
-                    anchor: $0.location,
-                    head: $0.location + $0.length,
-                    affinity: .downstream,
-                    preferredX: nil
-                )
-            },
-            primary: primary
-        )
-        .clamped(to: textLength)
+        selections = SelectionSet(ranges.map { Selection($0) }, primary: primary)
+            .clamped(to: textLength)
         afterSelectionChange()
     }
 
@@ -820,7 +543,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     private func afterSelectionChange() {
-        resetBlink()
+        updateCaret()
         scrollCaretIntoView()
         needsDisplay = true
     }
@@ -844,14 +567,21 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return out
     }
 
+    /// An unshifted left or right on a selection collapses it to its edge in
+    /// that direction instead of moving. Nil for anything else.
+    private func collapsingSelection(
+        _ cursor: Selection,
+        toward delta: Int,
+        extending: Bool
+    ) -> Selection? {
+        guard !cursor.isCaret && !extending else { return nil }
+        return placingCaret(cursor, at: delta > 0 ? cursor.high : cursor.low, extending: false)
+    }
+
     private func moveHorizontal(_ delta: Int, extending: Bool) {
         moveCursors { cursor in
-            if !cursor.isCaret && !extending {
-                return placingCaret(
-                    cursor,
-                    at: delta > 0 ? cursor.high : cursor.low,
-                    extending: false
-                )
+            if let collapsed = collapsingSelection(cursor, toward: delta, extending: extending) {
+                return collapsed
             }
             // A soft-wrap boundary is two visual caret positions at one offset:
             // the end of the wrapped line (upstream) and the start of the next
@@ -888,12 +618,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     private func moveHorizontalByWord(_ delta: Int, extending: Bool) {
         moveCursors { cursor in
-            if !cursor.isCaret && !extending {
-                return placingCaret(
-                    cursor,
-                    at: delta > 0 ? cursor.high : cursor.low,
-                    extending: false
-                )
+            if let collapsed = collapsingSelection(cursor, toward: delta, extending: extending) {
+                return collapsed
             }
             let pos = wordBoundary(
                 in: storage,
@@ -903,10 +629,6 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             )
             return placingCaret(cursor, at: pos, extending: extending)
         }
-    }
-
-    private func moveVertical(_ delta: Int, extending: Bool) {
-        moveToRow(offsetBy: delta, extending: extending)
     }
 
     private func movePage(_ delta: Int, extending: Bool) {
@@ -933,15 +655,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             } else {
                 (newPos, newAffinity) = position(atX: currentX, inRow: targetIndex)
             }
-
-            var out = cursor
-            if extending {
-                out.head = newPos
-            } else {
-                out.anchor = newPos
-                out.head = newPos
-            }
-            out.affinity = newAffinity
+            var out = placingCaret(cursor, at: newPos, extending: extending, affinity: newAffinity)
             out.preferredX = currentX
             return out
         }
@@ -951,12 +665,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// vertical motion if it has one, else where it actually sits.
     private func columnX(of cursor: Selection, inRow v: Int) -> CGFloat {
         if let px = cursor.preferredX { return px }
-        let row = engine.visualLine(at: v)
-        let contentEnd = row.contentRange.location + row.contentRange.length
-        if cursor.affinity == .upstream && cursor.head == contentEnd {
-            return engine.width(ofRow: row)
-        }
-        return engine.xOffset(ofCharIndex: cursor.head, inRow: row)
+        return engine.caretX(
+            ofCharIndex: cursor.head,
+            affinity: cursor.affinity,
+            inRow: engine.visualLine(at: v)
+        )
     }
 
     /// Where column `x` lands on a row. A row too short to reach it clamps to
@@ -964,8 +677,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private func position(atX x: CGFloat, inRow index: Int) -> (Int, Affinity) {
         let row = engine.visualLine(at: index)
         let pos = engine.charIndex(atX: x, inRow: row)
-        let contentEnd = row.contentRange.location + row.contentRange.length
-        return (pos, (row.endsInSoftWrap && pos == contentEnd) ? .upstream : .downstream)
+        return (pos, row.affinity(at: pos))
     }
 
     private func moveToVisualLineStart(extending: Bool) {
@@ -985,12 +697,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         moveCursors { cursor in
             let v = engine.visualIndex(forCharIndex: cursor.head, affinity: cursor.affinity)
             let row = engine.visualLine(at: v)
-            let contentEnd = row.contentRange.location + row.contentRange.length
             return placingCaret(
                 cursor,
-                at: contentEnd,
+                at: row.contentEnd,
                 extending: extending,
-                affinity: row.endsInSoftWrap ? .upstream : .downstream
+                affinity: row.affinity(at: row.contentEnd)
             )
         }
     }
@@ -1003,8 +714,12 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         moveCursors { placingCaret($0, at: textLength, extending: extending) }
     }
 
-    private func scrollCaretIntoView() {
-        guard let rect = caretRect else { return }
+    private func scrollCaretIntoView() { scrollCursorIntoView(primary) }
+
+    private func scrollCursorIntoView(_ cursor: Selection) {
+        guard let rect = caretRect(atCharIndex: cursor.head, affinity: cursor.affinity) else {
+            return
+        }
         scrollToVisible(rect.insetBy(dx: -horizontalPadding, dy: -verticalPadding))
     }
 
@@ -1024,7 +739,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         let added = selections.all.compactMap { cursorOnAdjacentRow($0, rowDelta: rowDelta) }
         guard !added.isEmpty else { return }
         selections = selections.adding(added)
-        resetBlink()
+        updateCaret()
         // Follow the cursor that just appeared furthest out, not the primary:
         // the new one is what the user is watching for.
         if let outermost = rowDelta > 0 ? selections.all.last : selections.all.first {
@@ -1072,269 +787,43 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         afterSelectionChange()
     }
 
-    private func scrollCursorIntoView(_ cursor: Selection) {
-        guard let rect = caretRect(atCharIndex: cursor.head, affinity: cursor.affinity) else {
-            return
-        }
-        scrollToVisible(rect.insetBy(dx: -horizontalPadding, dy: -verticalPadding))
+    // MARK: - Line commands
+
+    private var lineOperations: LineOperations {
+        LineOperations(storage: storage, selections: selections)
     }
 
-    // MARK: - Indent / outdent
+    private func indentSelection() { apply(lineOperations.indent(), actionName: "Indent") }
+    private func outdentSelection() { apply(lineOperations.outdent(), actionName: "Outdent") }
+    private func deleteLines() { apply(lineOperations.deleteLines(), actionName: "Delete Line") }
 
-    /// Every logical line any cursor touches, sorted, each listed once. Cursors
-    /// are already sorted and disjoint, so this is a single pass.
-    ///
-    /// A selection that ends exactly at a line start (shift-down selects whole
-    /// lines that way) counts that line only when `countingLineStartedAtHigh`.
-    private func touchedLines(countingLineStartedAtHigh: Bool = true) -> [Int] {
-        var lines: [Int] = []
-        for cursor in selections.all {
-            let first = storage.lineIndex(containing: cursor.low)
-            var last = storage.lineIndex(containing: cursor.high)
-            if !countingLineStartedAtHigh && last > first && storage.lineStarts[last] == cursor.high
-            {
-                last -= 1
-            }
-            for line in first...last where lines.last != line { lines.append(line) }
-        }
-        return lines
-    }
-
-    /// Splits sorted line numbers into runs of consecutive lines. Each run is
-    /// rewritten as one edit; cursors far apart in the document produce separate
-    /// runs rather than one edit spanning everything between them.
-    private static func lineGroups(_ lines: [Int]) -> [Range<Int>] {
-        var groups: [Range<Int>] = []
-        var i = 0
-        while i < lines.count {
-            var j = i + 1
-            while j < lines.count && lines[j] == lines[j - 1] + 1 { j += 1 }
-            groups.append(lines[i]..<(lines[j - 1] + 1))
-            i = j
-        }
-        return groups
-    }
-
-    private func spanRange(ofLines lines: Range<Int>) -> NSRange {
-        let start = storage.lineStarts[lines.lowerBound]
-        let last = storage.lineRange(lines.upperBound - 1)
-        return NSRange(location: start, length: last.location + last.length - start)
-    }
-
-    /// Adds one level of indentation to every logical line a cursor touches,
-    /// including a bare caret's own line.
-    private func indentSelection() {
-        // A caret at column 0 rides the tab that gets inserted in front of it. A
-        // selection instead keeps its start, so the new indentation ends up inside
-        // the selection and repeated indents stay reversible.
-        let caretRidesIndent = !hasSelection
-        var lineStarts: [Int] = []
-        var edits: [TextEdit] = []
-        for group in Self.lineGroups(touchedLines()) {
-            var rewritten = ""
-            for line in group {
-                let r = storage.lineRange(line)
-                lineStarts.append(r.location)
-                rewritten += "\t"
-                rewritten += storage.substring(r)
-            }
-            edits.append(TextEdit(range: spanRange(ofLines: group), replacement: rewritten))
-        }
-
-        applySpanRewrite(edits, actionName: "Indent") { position in
-            var shift = 0
-            for start in lineStarts where caretRidesIndent ? start <= position : start < position {
-                shift += 1
-            }
-            return position + shift
-        }
-    }
-
-    private func outdentSelection() {
-        var removals: [(start: Int, length: Int)] = []
-        for line in touchedLines() {
-            let r = storage.lineRange(line)
-            guard r.length > 0 else { continue }
-            let c = storage.character(at: r.location)
-            var length = 0
-            if c == 0x09 {
-                length = 1
-            } else if c == 0x20 {
-                while length < 4 && length < r.length
-                    && storage.character(at: r.location + length) == 0x20
-                {
-                    length += 1
-                }
-            }
-            if length > 0 { removals.append((r.location, length)) }
-        }
-        guard !removals.isEmpty else { return }
-
-        var edits: [TextEdit] = []
-        for group in Self.lineGroups(touchedLines()) {
-            var rewritten = ""
-            var changed = false
-            for line in group {
-                let r = storage.lineRange(line)
-                let drop = removals.first { $0.start == r.location }?.length ?? 0
-                changed = changed || drop > 0
-                rewritten += storage.substring(
-                    NSRange(location: r.location + drop, length: r.length - drop)
-                )
-            }
-            guard changed else { continue }
-            edits.append(TextEdit(range: spanRange(ofLines: group), replacement: rewritten))
-        }
-
-        applySpanRewrite(edits, actionName: "Outdent") { position in
-            var shift = 0
-            for removal in removals where removal.start < position {
-                shift += min(removal.length, position - removal.start)
-            }
-            return max(0, position - shift)
-        }
-    }
-
-    /// ⌘D. Deletes every logical line a cursor touches, terminator included,
-    /// as one undo step. TextEdit has no such command, so this follows VSCode:
-    /// a run that reaches the last line takes the terminator above it too,
-    /// so the document does not end up with a blank line it never had, and
-    /// each cursor becomes a caret on the line that slid into the gap (the
-    /// line above, for a run at the end), keeping its column where it fits.
-    private func deleteLines() {
-        let before = selections
-        let lineCount = storage.lineCount
-        var edits: [TextEdit] = []
-        // Where each deleted run's cursors end up, in post-edit coordinates.
-        struct Landing {
-            let lines: Range<Int>
-            let start: Int
-            let contentLength: Int
-        }
-        var landings: [Landing] = []
-        var deletedSoFar = 0
-        for group in Self.lineGroups(touchedLines(countingLineStartedAtHigh: false)) {
-            var range = spanRange(ofLines: group)
-            var start = 0
-            var contentLength = 0
-            if group.upperBound < lineCount {
-                start = range.location - deletedSoFar
-                contentLength =
-                    storage.lineRange(group.upperBound).length
-                    - terminatorLength(ofLine: group.upperBound)
-            } else if group.lowerBound > 0 {
-                let above = group.lowerBound - 1
-                let terminator = terminatorLength(ofLine: above)
-                range = NSRange(
-                    location: range.location - terminator,
-                    length: range.length + terminator
-                )
-                start = storage.lineStarts[above] - deletedSoFar
-                contentLength = storage.lineRange(above).length - terminator
-            }
-            landings.append(Landing(lines: group, start: start, contentLength: contentLength))
-            deletedSoFar += range.length
-            edits.append(TextEdit(range: range, replacement: ""))
-        }
-        // Only an empty document deletes nothing; don't push an empty undo step.
-        guard deletedSoFar > 0 else { return }
-
-        // Cursors are sorted and never overlap, so the lines their `low` ends
-        // sit on are sorted too, and one pass over the runs finds each cursor's
-        // landing. The column comes from the head, which for a selection ending
-        // at a line start is column zero of the line that slides into the gap.
-        var targets: [Int] = []
-        var landing = 0
-        for cursor in before.all {
-            let lowLine = storage.lineIndex(containing: cursor.low)
-            while !landings[landing].lines.contains(lowLine) { landing += 1 }
-            let column =
-                cursor.head - storage.lineStarts[storage.lineIndex(containing: cursor.head)]
-            targets.append(landings[landing].start + min(column, landings[landing].contentLength))
-        }
-
-        endTypingGroup()
-        undoManager?.beginUndoGrouping()
-        replaceCharacters(in: edits)
-        undoManager?.setActionName("Delete Line")
-        undoManager?.endUndoGrouping()
-
-        selections = SelectionSet(
-            targets.map { Selection.caret(at: $0) },
-            primary: before.primaryIndex
-        )
-        needsDisplay = true
-    }
-
-    /// Rewrites runs of whole logical lines and maps every cursor through the
-    /// result. Rewriting a run in one edit rather than one edit per line keeps
-    /// indenting a large selection proportional to the selection instead of to
-    /// the selection times the document, and keeps it to one undo step.
-    private func applySpanRewrite(
-        _ edits: [TextEdit],
-        actionName: String,
-        mapPosition: (Int) -> Int
-    ) {
-        guard !edits.isEmpty else { return }
-        let before = selections
-
-        endTypingGroup()
-        undoManager?.beginUndoGrouping()
-        replaceCharacters(in: edits)
-        undoManager?.setActionName(actionName)
-        undoManager?.endUndoGrouping()
-
-        selections = before.mapped { cursor in
-            var out = cursor
-            out.anchor = max(0, min(textLength, mapPosition(cursor.anchor)))
-            out.head = max(0, min(textLength, mapPosition(cursor.head)))
-            out.affinity = .downstream
-            out.preferredX = nil
-            return out
-        }
+    /// Applies a line command's plan as one undo step. Nil means the command
+    /// has nothing to do.
+    private func apply(_ plan: LineEditPlan?, actionName: String) {
+        guard let plan else { return }
+        replaceCharacters(in: plan.edits, actionName: actionName)
+        selections = plan.selections
         needsDisplay = true
     }
 
     // MARK: - Search
 
-    private(set) var searchQuery: String = ""
-    private(set) var searchMatches: [NSRange] = []
-    private(set) var currentMatchIndex: Int?
+    private lazy var search = SearchIndex(storage: storage)
+
+    var searchQuery: String { search.query }
+    var searchMatches: [NSRange] { search.matches }
+    var currentMatchIndex: Int? { search.currentIndex }
     var onSearchUpdate: (() -> Void)?
 
     func setSearch(query: String) {
-        // Typing another character into the find field is the common case, and
-        // over an ASCII document the longer query can only match where the
-        // shorter one already does, so the existing list is refined instead of
-        // rescanning the document. Non-ASCII documents rescan: full case
-        // folding ("ss" matching "ß") and decomposed accents let the longer
-        // query match at offsets the shorter one skipped.
-        let extendsCurrentQuery =
-            storage.isASCIIOnly
-            && !searchQuery.isEmpty && query.utf16.count > searchQuery.utf16.count
-            && query.range(of: searchQuery, options: [.caseInsensitive, .anchored]) != nil
-        searchQuery = query
-        if extendsCurrentQuery {
-            searchMatches = refineMatches(searchMatches)
-        } else {
-            recomputeSearchMatches()
-        }
-        if let first = searchMatches.firstIndex(where: { $0.location >= caret }) {
-            currentMatchIndex = first
-        } else if !searchMatches.isEmpty {
-            currentMatchIndex = 0
-        } else {
-            currentMatchIndex = nil
-        }
-        if let idx = currentMatchIndex { setSelection(searchMatches[idx]) }
+        search.setQuery(query)
+        if let match = search.selectMatch(atOrAfter: caret) { setSelection(match) }
         onSearchUpdate?()
         needsDisplay = true
     }
 
     func clearSearch() {
-        searchQuery = ""
-        searchMatches = []
-        currentMatchIndex = nil
+        search.clear()
         onSearchUpdate?()
         needsDisplay = true
     }
@@ -1343,191 +832,50 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     func findPrevious() { stepMatch(-1) }
 
     private func stepMatch(_ delta: Int) {
-        guard !searchMatches.isEmpty else { return }
-        if let idx = currentMatchIndex {
-            currentMatchIndex = (idx + delta + searchMatches.count) % searchMatches.count
-        } else {
-            currentMatchIndex = delta > 0 ? 0 : searchMatches.count - 1
-        }
-        if let idx = currentMatchIndex { setSelection(searchMatches[idx]) }
+        guard let match = search.step(by: delta) else { return }
+        setSelection(match)
         onSearchUpdate?()
     }
 
     func replaceCurrentMatch(with replacement: String) {
-        guard let idx = currentMatchIndex, idx < searchMatches.count else { return }
-        replaceCharacters(in: searchMatches[idx], with: replacement)
-        if let next = searchMatches.firstIndex(where: { $0.location >= caret }) {
-            currentMatchIndex = next
-        } else if !searchMatches.isEmpty {
-            currentMatchIndex = 0
-        } else {
-            currentMatchIndex = nil
-        }
-        if let idx = currentMatchIndex { setSelection(searchMatches[idx]) }
+        guard let current = search.currentMatch else { return }
+        replaceCharacters(in: current, with: replacement)
+        if let match = search.selectMatch(atOrAfter: caret) { setSelection(match) }
         onSearchUpdate?()
     }
 
     func replaceAllMatches(with replacement: String) {
-        guard let first = searchMatches.first, let last = searchMatches.last else { return }
+        let matches = search.matches
+        guard let first = matches.first, let last = matches.last else { return }
 
         // One replacement over the whole affected span. Replacing match by match
         // would re-run layout and the search index once per match.
-        let spanStart = first.location
-        let spanEnd = last.location + last.length
+        let span = NSRange(location: first.location, length: last.end - first.location)
         var rewritten = ""
-        var cursor = spanStart
-        for match in searchMatches {
+        var cursor = span.location
+        for match in matches {
             rewritten += storage.substring(
                 NSRange(location: cursor, length: match.location - cursor)
             )
             rewritten += replacement
-            cursor = match.location + match.length
+            cursor = match.end
         }
-        rewritten += storage.substring(NSRange(location: cursor, length: spanEnd - cursor))
-
-        endTypingGroup()
-        undoManager?.beginUndoGrouping()
         replaceCharacters(
-            in: NSRange(location: spanStart, length: spanEnd - spanStart),
-            with: rewritten
+            in: [Edit(range: span, replacement: rewritten)],
+            actionName: "Replace All"
         )
-        undoManager?.setActionName("Replace All")
-        undoManager?.endUndoGrouping()
 
-        recomputeSearchMatches()
-        currentMatchIndex = searchMatches.isEmpty ? nil : 0
+        // The edit already brought the index up to date; only the current
+        // match moves, back to the first.
+        search.selectMatch(atOrAfter: 0)
         onSearchUpdate?()
     }
 
-    private func recomputeSearchMatches() {
-        guard !searchQuery.isEmpty else {
-            searchMatches = []
-            currentMatchIndex = nil
-            return
-        }
-        searchMatches = findMatches(in: NSRange(location: 0, length: storage.length))
-        if let idx = currentMatchIndex, idx >= searchMatches.count {
-            currentMatchIndex = searchMatches.isEmpty ? nil : searchMatches.count - 1
-        }
-    }
-
-    private func findMatches(in range: NSRange) -> [NSRange] {
-        guard !searchQuery.isEmpty, range.length > 0 else { return [] }
-        let query = searchQuery
-        return storage.withNSString { ns in
-            var result: [NSRange] = []
-            var loc = max(0, range.location)
-            let end = min(ns.length, range.location + range.length)
-            while loc < end {
-                let found = ns.range(
-                    of: query,
-                    options: [.caseInsensitive],
-                    range: NSRange(location: loc, length: end - loc)
-                )
-                if found.location == NSNotFound { break }
-                result.append(found)
-                loc = found.location + max(1, found.length)
-            }
-            return result
-        }
-    }
-
-    /// Narrows `previous` to the matches of `searchQuery` after it grew by a
-    /// suffix, without rescanning the document. Only sound while the document
-    /// is pure ASCII — see the eligibility check in `setSearch`.
-    ///
-    /// Over ASCII, any occurrence of the longer query starts at an occurrence
-    /// of the shorter one, and the greedy scan guarantees every occurrence it
-    /// skipped still starts inside a listed match — so searching just the
-    /// listed matches' spans, left to right with the same skip rule, reproduces
-    /// what a full rescan would list. Cost is the match count, not the
-    /// document.
-    private func refineMatches(_ previous: [NSRange]) -> [NSRange] {
-        let query = searchQuery
-        // Slack past the query's own length covers case-insensitive matches
-        // that come out longer than what was typed.
-        let margin = query.utf16.count + 8
-        return storage.withNSString { ns in
-            var refined: [NSRange] = []
-            var cursor = 0
-            for old in previous {
-                // New matches must start before the old match's end; they may
-                // extend past it, hence the margin on the search window.
-                let startLimit = old.location + old.length
-                var from = max(cursor, old.location)
-                while from < startLimit {
-                    let windowEnd = min(ns.length, startLimit - 1 + margin)
-                    guard windowEnd > from else { break }
-                    let found = ns.range(
-                        of: query,
-                        options: [.caseInsensitive],
-                        range: NSRange(location: from, length: windowEnd - from)
-                    )
-                    guard found.location != NSNotFound, found.location < startLimit else { break }
-                    refined.append(found)
-                    cursor = found.location + max(1, found.length)
-                    from = cursor
-                }
-            }
-            return refined
-        }
-    }
-
-    /// Brings `searchMatches` up to date after an edit without rescanning the
-    /// document. Matches before the edit keep their offsets, matches after it
-    /// shift by the length change, and only a window around the edit is
-    /// searched again.
-    private func updateSearchMatches(replacing oldRange: NSRange, withLength newLength: Int) {
-        guard !searchQuery.isEmpty else { return }
-        let delta = newLength - oldRange.length
-
-        // A match has to start within this much of the edit to be able to reach
-        // it. The slack past the query's own length covers case-insensitive
-        // matches that come out longer than what was typed.
-        let margin = searchQuery.utf16.count + 8
-        let windowStart = max(0, oldRange.location - margin)
-        let windowEnd = min(storage.length, oldRange.location + newLength + margin)
-        let oldWindowEnd = windowEnd - delta
-
-        var updated: [NSRange] = []
-        updated.reserveCapacity(searchMatches.count + 8)
-
-        var i = 0
-        while i < searchMatches.count && searchMatches[i].location < windowStart {
-            updated.append(searchMatches[i])
-            i += 1
-        }
-
-        // Start the rescan past anything already kept so the list can never end
-        // up with two matches overlapping each other.
-        let keptEnd = updated.last.map { $0.location + max(1, $0.length) } ?? 0
-        let rescanStart = max(windowStart, keptEnd)
-        let rescanEnd = min(storage.length, windowEnd + margin)
-        if rescanEnd > rescanStart {
-            for match in findMatches(
-                in: NSRange(location: rescanStart, length: rescanEnd - rescanStart)
-            ) where match.location < windowEnd {
-                updated.append(match)
-            }
-        }
-
-        let boundary = updated.last.map { $0.location + max(1, $0.length) } ?? 0
-        while i < searchMatches.count {
-            let shifted = searchMatches[i].location + delta
-            if searchMatches[i].location >= oldWindowEnd && shifted >= boundary { break }
-            i += 1
-        }
-        while i < searchMatches.count {
-            var match = searchMatches[i]
-            match.location += delta
-            updated.append(match)
-            i += 1
-        }
-
-        searchMatches = updated
-        if let idx = currentMatchIndex, idx >= updated.count {
-            currentMatchIndex = updated.isEmpty ? nil : updated.count - 1
-        }
+    /// Keeps the search index in step with an edit `replaceCharacters` has just
+    /// applied to `storage`.
+    private func searchDidReplace(_ oldRange: NSRange, withLength newLength: Int) {
+        guard !search.query.isEmpty else { return }
+        search.didReplace(oldRange, withLength: newLength)
         onSearchUpdate?()
     }
 
@@ -1540,8 +888,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         switch command {
         case .moveLeft(let ext): moveHorizontal(-1, extending: ext)
         case .moveRight(let ext): moveHorizontal(1, extending: ext)
-        case .moveUp(let ext): moveVertical(-1, extending: ext)
-        case .moveDown(let ext): moveVertical(1, extending: ext)
+        case .moveUp(let ext): moveToRow(offsetBy: -1, extending: ext)
+        case .moveDown(let ext): moveToRow(offsetBy: 1, extending: ext)
         case .moveLeftByWord(let ext): moveHorizontalByWord(-1, extending: ext)
         case .moveRightByWord(let ext): moveHorizontalByWord(1, extending: ext)
         case .moveToLineStart(let ext): moveToVisualLineStart(extending: ext)
@@ -1657,9 +1005,9 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     private func extendSelectionToCover(unit: NSRange) {
         let aStart = dragAnchorRange.location
-        let aEnd = dragAnchorRange.location + dragAnchorRange.length
+        let aEnd = dragAnchorRange.end
         let uStart = unit.location
-        let uEnd = unit.location + unit.length
+        let uEnd = unit.end
         var extended = primary
         if uEnd < aStart {
             extended.anchor = aEnd
@@ -1689,24 +1037,10 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         guard engine.visualLineCount > 0 else { return (0, .downstream) }
         let row = engine.visualLine(at: engine.visualIndex(forY: point.y))
         let position = engine.charIndex(atX: point.x - horizontalPadding, inRow: row)
-        let contentEnd = row.contentRange.location + row.contentRange.length
-        let affinity: Affinity =
-            (row.endsInSoftWrap && position == contentEnd) ? .upstream : .downstream
-        return (position, affinity)
+        return (position, row.affinity(at: position))
     }
 
     // MARK: - Drag and drop
-
-    /// Caret shown at the would-be drop point while a file drag hovers. It can't
-    /// be the real `caretLayer`, which is hidden unless this view is the key
-    /// window's first responder — neither is true of a window being dragged onto.
-    private lazy var dropCaretLayer: CALayer = {
-        let l = CALayer()
-        l.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
-        l.isHidden = true
-        layer?.addSublayer(l)
-        return l
-    }()
 
     private static let fileURLReadingOptions: [NSPasteboard.ReadingOptionKey: Any] = [
         .urlReadingFileURLsOnly: true
@@ -1732,7 +1066,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard acceptsDrag(sender) else {
-            hideDropCaret()
+            carets.hideDropCaret()
             return []
         }
         let (index, affinity) = charIndexAndAffinity(at: dropPoint(sender))
@@ -1740,16 +1074,16 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return .copy
     }
 
-    override func draggingExited(_ sender: NSDraggingInfo?) { hideDropCaret() }
+    override func draggingExited(_ sender: NSDraggingInfo?) { carets.hideDropCaret() }
 
-    override func draggingEnded(_ sender: NSDraggingInfo) { hideDropCaret() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { carets.hideDropCaret() }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
         acceptsDrag(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        hideDropCaret()
+        carets.hideDropCaret()
         guard let text = Self.droppedPathText(from: sender.draggingPasteboard) else { return false }
         window?.makeFirstResponder(self)
         insertDroppedText(text, at: charIndexAndAffinity(at: dropPoint(sender)).0)
@@ -1759,8 +1093,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// Insert `text` at `index` as a single undo step, leaving the caret after it.
     func insertDroppedText(_ text: String, at index: Int) {
         endTypingGroup()
-        let at = max(0, min(textLength, index))
-        replaceCharacters(in: NSRange(location: at, length: 0), with: text)
+        replaceCharacters(in: NSRange(location: index, length: 0), with: text)
     }
 
     private func acceptsDrag(_ sender: NSDraggingInfo) -> Bool {
@@ -1776,23 +1109,19 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     private func showDropCaret(at index: Int, affinity: Affinity) {
         guard let rect = caretRect(atCharIndex: index, affinity: affinity) else {
-            hideDropCaret()
+            carets.hideDropCaret()
             return
         }
-        dropCaretLayer.backgroundColor = caretColorForCurrentAppearance()
-        dropCaretLayer.frame = rect
-        dropCaretLayer.isHidden = false
+        carets.showDropCaret(at: rect)
     }
 
-    private func hideDropCaret() { dropCaretLayer.isHidden = true }
-
     /// Where the drop caret is currently drawn, or nil when no drag is hovering.
-    var dropCaretRect: CGRect? { dropCaretLayer.isHidden ? nil : dropCaretLayer.frame }
+    var dropCaretRect: CGRect? { carets.dropCaretFrame }
 
     // MARK: - First responder
 
     override func becomeFirstResponder() -> Bool {
-        resetBlink()
+        updateCaret()
         return super.becomeFirstResponder()
     }
     override func resignFirstResponder() -> Bool {
@@ -1804,40 +1133,21 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didBecomeKeyNotification,
-            object: nil
-        )
-        NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didResignKeyNotification,
-            object: nil
-        )
-        NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didChangeOcclusionStateNotification,
-            object: nil
-        )
-        if let w = window {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(windowKeyChanged(_:)),
-                name: NSWindow.didBecomeKeyNotification,
-                object: w
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(windowKeyChanged(_:)),
-                name: NSWindow.didResignKeyNotification,
-                object: w
-            )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(windowOcclusionChanged(_:)),
-                name: NSWindow.didChangeOcclusionStateNotification,
-                object: w
-            )
+        let observed: [(NSNotification.Name, Selector)] = [
+            (NSWindow.didBecomeKeyNotification, #selector(windowKeyChanged(_:))),
+            (NSWindow.didResignKeyNotification, #selector(windowKeyChanged(_:))),
+            (NSWindow.didChangeOcclusionStateNotification, #selector(windowOcclusionChanged(_:))),
+        ]
+        for (name, selector) in observed {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            if let window {
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: selector,
+                    name: name,
+                    object: window
+                )
+            }
         }
         updateCaret()
     }
@@ -1865,8 +1175,10 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         engine.reloaded()
         selections = SelectionSet(.zero)
         undoManager?.removeAllActions(withTarget: self)
-        searchMatches = []
-        currentMatchIndex = nil
+        // Known gap: the query survives but its matches don't. Until the query
+        // is set again, later edits patch matches back in only around
+        // themselves, so the list is not what a full scan would give.
+        search.removeAllMatches()
         layoutDidChange()
     }
 
@@ -1881,7 +1193,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     @objc func cut(_ sender: Any?) {
         copy(sender)
         guard hasSelection else { return }
-        editEachCursor { TextEdit(range: $0.range, replacement: "") }
+        editEachCursor { Edit(range: $0.range, replacement: "") }
     }
     @objc func paste(_ sender: Any?) {
         guard let str = NSPasteboard.general.string(forType: .string) else { return }
@@ -1896,7 +1208,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
             endTypingGroup()
             replaceCharacters(
                 in: zip(selections.all, pieces).map {
-                    TextEdit(range: $0.range, replacement: $1)
+                    Edit(range: $0.range, replacement: $1)
                 },
                 primary: selections.primaryIndex
             )
