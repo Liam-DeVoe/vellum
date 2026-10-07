@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// ⌥⌫ and ⌥⌦, which follow VSCode rather than TextEdit. TextEdit deletes back to

@@ -1,4 +1,5 @@
 import AppKit
+import VellumCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
@@ -216,17 +217,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let findMenu = menu(
             "Find",
-            item("Find…", #selector(EditorWindowController.performFindAction(_:)), "f"),
+            item("Find…", #selector(EditorPane.performFindAction(_:)), "f"),
             item(
                 "Find and Replace…",
-                #selector(EditorWindowController.performReplaceAction(_:)),
+                #selector(EditorPane.performReplaceAction(_:)),
                 "f",
                 [.command, .option]
             ),
-            item("Find Next", #selector(EditorWindowController.findNextAction(_:)), "g"),
+            item("Find Next", #selector(EditorPane.findNextAction(_:)), "g"),
             item(
                 "Find Previous",
-                #selector(EditorWindowController.findPreviousAction(_:)),
+                #selector(EditorPane.findPreviousAction(_:)),
                 "G",
                 [.command, .shift]
             )

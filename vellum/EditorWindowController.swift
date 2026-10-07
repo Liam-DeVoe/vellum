@@ -1,16 +1,16 @@
 import AppKit
+import VellumCore
 
-final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBarDelegate {
+/// One document window. The editing itself, find bar included, is an
+/// `EditorPane` from VellumCore; this class owns the file and the save prompts.
+final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
-    private let editor = EditorView(frame: NSRect(x: 0, y: 0, width: 720, height: 540))
-    private let scroll = NSScrollView()
-    private let findBar = FindBar()
+    private let pane = EditorPane(frame: NSRect(x: 0, y: 0, width: 720, height: 540))
+    private var editor: EditorView { pane.editor }
     private(set) var fileURL: URL?
     private(set) var displayName: String
 
     private(set) var isDirty: Bool = false { didSet { updateWindowTitle() } }
-
-    private var findBarVisible: Bool = false { didSet { layoutContent() } }
 
     var onClose: (() -> Void)?
 
@@ -43,46 +43,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         super.init(window: window)
         window.delegate = self
 
-        // Scroll view containing the editor.
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = false
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-        scroll.documentView = editor
-
-        editor.autoresizingMask = [.width]
-        editor.setFrameSize(NSSize(width: scroll.contentSize.width, height: editor.frame.height))
-
-        findBar.isHidden = true
-        findBar.delegate = self
-
-        window.contentView?.addSubview(findBar)
-        window.contentView?.addSubview(scroll)
-        layoutContent()
+        window.contentView = pane
 
         editor.loadText(text)
         editor.onChange = { [weak self] in self?.isDirty = true }
-        editor.onSearchUpdate = { [weak self] in self?.refreshFindCounts() }
 
         updateWindowTitle()
         window.makeFirstResponder(editor)
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    // MARK: - Layout
-
-    private func layoutContent() {
-        guard let cv = window?.contentView else { return }
-        let W = cv.bounds.width
-        let H = cv.bounds.height
-        let barH = min(findBarVisible ? findBar.intrinsicContentSize.height : 0, H)
-        findBar.isHidden = !findBarVisible
-        if findBarVisible { findBar.frame = NSRect(x: 0, y: H - barH, width: W, height: barH) }
-        scroll.frame = NSRect(x: 0, y: 0, width: W, height: H - barH)
-    }
-
-    func windowDidResize(_ notification: Notification) { layoutContent() }
 
     // MARK: - Title
 
@@ -138,55 +108,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, FindBa
         updateWindowTitle()
         return true
     }
-
-    // MARK: - Find / Replace actions (routed via responder chain)
-
-    @objc func performFindAction(_ sender: Any?) { showFindBar(replace: false) }
-
-    @objc func performReplaceAction(_ sender: Any?) { showFindBar(replace: true) }
-
-    @objc func findNextAction(_ sender: Any?) { stepFind(forward: true) }
-
-    @objc func findPreviousAction(_ sender: Any?) { stepFind(forward: false) }
-
-    /// ⌘G / ⌘⇧G. With the find bar closed, this only opens it.
-    private func stepFind(forward: Bool) {
-        guard findBarVisible else {
-            showFindBar(replace: false)
-            return
-        }
-        if forward { editor.findNext() } else { editor.findPrevious() }
-    }
-
-    private func showFindBar(replace: Bool) {
-        findBarVisible = true
-        findBar.isReplaceVisible = replace
-        layoutContent()
-        let prefill = editor.hasSelection ? editor.selectedText : nil
-        findBar.focusFindField(prefill: prefill)
-    }
-
-    private func hideFindBar() {
-        editor.clearSearch()
-        findBarVisible = false
-        window?.makeFirstResponder(editor)
-    }
-
-    private func refreshFindCounts() {
-        findBar.setCounts(current: editor.currentMatchIndex, total: editor.searchMatches.count)
-    }
-
-    // MARK: - FindBarDelegate
-
-    func findBarQueryChanged(to query: String) { editor.setSearch(query: query) }
-    func findBarNext() { editor.findNext() }
-    func findBarPrevious() { editor.findPrevious() }
-    func findBarReplaceCurrent(with replacement: String) {
-        editor.replaceCurrentMatch(with: replacement)
-    }
-    func findBarReplaceAll(with replacement: String) { editor.replaceAllMatches(with: replacement) }
-    func findBarDidDismiss() { hideFindBar() }
-    func findBarDidToggleReplace() { layoutContent() }
 
     // MARK: - Window delegate
 

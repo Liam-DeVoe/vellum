@@ -15,12 +15,20 @@ import AppKit
 final class CaretLayers {
     private unowned let view: NSView
     private var pool: [CALayer] = []
+
+    /// May be dynamic; it is resolved against the view's appearance.
+    var color: NSColor {
+        didSet { appearanceDidChange() }
+    }
     private lazy var dropCaret = makeLayer()
 
     private static let animationKey = "caretPulse"
     private static let pulseDuration: CFTimeInterval = 1.06
 
-    init(view: NSView) { self.view = view }
+    init(view: NSView, color: NSColor) {
+        self.view = view
+        self.color = color
+    }
 
     /// Shows a caret at each of `rects`, hiding the rest, and restarts the
     /// pulse so every caret is fully visible straight away.
@@ -39,8 +47,8 @@ final class CaretLayers {
     }
 
     func appearanceDidChange() {
-        let color = currentColor()
-        for l in pool { l.backgroundColor = color }
+        let resolved = currentColor()
+        for l in pool { l.backgroundColor = resolved }
     }
 
     /// Where the drop caret is drawn, or nil when it is hidden.
@@ -64,9 +72,9 @@ final class CaretLayers {
     }
 
     private func currentColor() -> CGColor {
-        var cg: CGColor = NSColor.textInsertionPointColor.cgColor
+        var cg: CGColor = color.cgColor
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            cg = NSColor.textInsertionPointColor.cgColor
+            cg = color.cgColor
         }
         return cg
     }

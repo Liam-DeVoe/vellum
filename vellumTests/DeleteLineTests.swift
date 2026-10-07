@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// ⌘D deletes whole logical lines. TextEdit has no such command, so the

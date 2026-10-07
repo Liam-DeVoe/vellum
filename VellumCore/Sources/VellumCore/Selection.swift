@@ -2,7 +2,7 @@ import Foundation
 
 /// Caret affinity at a soft-wrap boundary. The same UTF-16 offset can sit at the
 /// end of one visual line and the start of the next; affinity says which.
-enum Affinity {
+public enum Affinity: Sendable {
     case upstream  // visually at the end of the previous line
     case downstream  // visually at the start of the next line (default)
 }

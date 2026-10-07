@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Which command each key maps to. The last few go through `keyDown`, to check

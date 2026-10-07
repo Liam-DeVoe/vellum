@@ -4,25 +4,25 @@ import AppKit
 /// `⌘G` and `⌘⇧G` are distinct chords. Character keys are stored lowercased
 /// (so the chord for `c` is the same whether shift is down or not; case is
 /// expressed via the shift modifier).
-struct KeyChord: Hashable {
-    enum Key: Hashable {
+public struct KeyChord: Hashable {
+    public enum Key: Hashable {
         case special(NSEvent.SpecialKey)
         case character(String)
     }
-    let key: Key
+    public let key: Key
     /// Only command, option, shift and control; everything else is masked off.
-    let modifiers: NSEvent.ModifierFlags
+    public let modifiers: NSEvent.ModifierFlags
 
-    init(special: NSEvent.SpecialKey, modifiers: NSEvent.ModifierFlags = []) {
+    public init(special: NSEvent.SpecialKey, modifiers: NSEvent.ModifierFlags = []) {
         self.init(key: .special(special), modifiers: modifiers)
     }
 
-    init(character: String, modifiers: NSEvent.ModifierFlags = []) {
+    public init(character: String, modifiers: NSEvent.ModifierFlags = []) {
         self.init(key: .character(character.lowercased()), modifiers: modifiers)
     }
 
     /// The chord a key event carries, or `nil` if it has no usable key (rare).
-    init?(_ event: NSEvent) {
+    public init?(_ event: NSEvent) {
         if let special = event.specialKey {
             self.init(special: special, modifiers: event.modifierFlags)
         } else if let chars = event.charactersIgnoringModifiers, !chars.isEmpty {
@@ -38,7 +38,7 @@ struct KeyChord: Hashable {
     }
 
     // `ModifierFlags` is Equatable but not Hashable.
-    func hash(into hasher: inout Hasher) {
+    public func hash(into hasher: inout Hasher) {
         hasher.combine(key)
         hasher.combine(modifiers.rawValue)
     }
@@ -46,19 +46,21 @@ struct KeyChord: Hashable {
 
 /// Maps key chords to editor commands. Initialised with macOS-ish defaults;
 /// callers can `bind`/`unbind` to customise.
-struct KeyBindings {
+public struct KeyBindings {
     private var map: [KeyChord: EditorCommand] = [:]
 
-    init() { installDefaults() }
+    public init() { installDefaults() }
 
-    func command(for event: NSEvent) -> EditorCommand? {
+    public func command(for event: NSEvent) -> EditorCommand? {
         guard let chord = KeyChord(event) else { return nil }
         return map[chord]
     }
 
-    mutating func bind(_ chord: KeyChord, to command: EditorCommand) { map[chord] = command }
+    public mutating func bind(_ chord: KeyChord, to command: EditorCommand) {
+        map[chord] = command
+    }
 
-    mutating func unbind(_ chord: KeyChord) { map.removeValue(forKey: chord) }
+    public mutating func unbind(_ chord: KeyChord) { map.removeValue(forKey: chord) }
 
     // MARK: - Defaults
 

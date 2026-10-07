@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// The name the Edit menu gives Undo after each kind of edit.

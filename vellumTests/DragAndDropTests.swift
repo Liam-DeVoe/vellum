@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Enough of `NSDraggingInfo` to drive the destination methods without a real

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Planning for indent, outdent and delete line, without an editor. The

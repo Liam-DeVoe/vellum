@@ -59,10 +59,10 @@ test:
 perf:
     @{{slot}} '{{xcb}} -configuration Release ENABLE_TESTABILITY=YES -destination "platform=macOS" build-for-testing 2>&1 | grep -E "(error|warning):"; test ${PIPESTATUS[0]} -eq 0 || exit 1; rm -rf "$DDATA/perf.xcresult"; run=$(ls -t "$DDATA"/Build/Products/*.xctestrun | head -1); xcodebuild test-without-building -xctestrun "$run" -destination "platform=macOS" -only-testing:vellumTests/EditorPerformanceTests -resultBundlePath "$DDATA/perf.xcresult" 2>&1 | grep -iE "test (suite|case)|error:"; test ${PIPESTATUS[0]} -eq 0 || exit 1; python3 Benchmarks/perf_report.py "$DDATA/perf.xcresult"'
 
-# Compiled straight from the app sources so it cannot drift from what ships.
+# Compiled straight from the VellumCore sources so it cannot drift from what ships.
 # Single-operation timings. `--huge` adds million-line corpora; `--file <path>` measures a real document.
 bench *args:
-    @{{slot}} 'mkdir -p "$DDATA/bench"; srcs=$(ls vellum/*.swift | grep -v "/main\.swift$"); swiftc -O -whole-module-optimization -o "$DDATA/bench/vellum-bench" $srcs Benchmarks/main.swift -framework AppKit -framework CoreText && "$DDATA/bench/vellum-bench" {{args}}'
+    @{{slot}} 'mkdir -p "$DDATA/bench"; srcs=$(ls VellumCore/Sources/VellumCore/*.swift); swiftc -O -whole-module-optimization -o "$DDATA/bench/vellum-bench" $srcs Benchmarks/main.swift -framework AppKit -framework CoreText && "$DDATA/bench/vellum-bench" {{args}}'
 
 # Wipe this checkout's derived-data slots.
 clean:
@@ -70,7 +70,7 @@ clean:
 
 # swift-format + swiftlint (`brew install swift-format swiftlint`).
 lint:
-    swift-format lint --recursive vellum
+    swift-format lint --recursive vellum VellumCore/Sources
     swiftlint lint
 
 # lint, plus `swiftlint analyze` for analyzer-only rules.

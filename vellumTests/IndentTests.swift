@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// ⌘] and ⌘[, and Tab, which indents a selection and otherwise types a tab. All

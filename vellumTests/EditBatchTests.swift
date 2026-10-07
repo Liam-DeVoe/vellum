@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// `EditBatch` on its own: how edits from several cursors combine before the

@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Replace All through the editor. `SearchIndexTests` covers the match list

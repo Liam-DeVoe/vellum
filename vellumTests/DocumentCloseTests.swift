@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Whether closing a window has to ask about unsaved changes. Following
@@ -12,12 +13,10 @@ struct DocumentCloseTests {
     /// way a keystroke would.
     @MainActor
     private func editor(of controller: EditorWindowController) -> EditorView {
-        let views = controller.window?.contentView?.subviews ?? []
-        let editors = views.compactMap { ($0 as? NSScrollView)?.documentView as? EditorView }
-        guard let editor = editors.first else {
-            fatalError("window controller has no editor")
+        guard let pane = controller.window?.contentView as? EditorPane else {
+            fatalError("window controller has no editor pane")
         }
-        return editor
+        return pane.editor
     }
 
     @Test @MainActor func untitledWhitespaceOnlyDocumentNeedsNoReview() {

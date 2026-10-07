@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 
+@testable import VellumCore
 @testable import vellum
 
 /// CPU cost of realistic editing workloads on a large document, measured with

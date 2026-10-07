@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Shift-click extension, ⌘⌫ on an empty line, and the selection undo leaves

@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Caret movement where a soft wrap puts one offset at two visual positions: the

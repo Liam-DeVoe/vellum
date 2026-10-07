@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		7ED9BD902FC7A7D900849B1F /* VellumCore in Frameworks */ = {isa = PBXBuildFile; productRef = 7ED9BD912FC7A7D900849B1F /* VellumCore */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		7ED9BD622FC7A7D800849B1F /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -39,6 +43,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7ED9BD902FC7A7D900849B1F /* VellumCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -90,6 +95,7 @@
 			);
 			name = "vellum";
 			packageProductDependencies = (
+				7ED9BD912FC7A7D900849B1F /* VellumCore */,
 			);
 			productName = "vellum";
 			productReference = 7ED9BD502FC7A7D600849B1F /* vellum.app */;
@@ -146,6 +152,9 @@
 			);
 			mainGroup = 7ED9BD472FC7A7D600849B1F;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				7ED9BD922FC7A7D900849B1F /* XCLocalSwiftPackageReference "VellumCore" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 7ED9BD512FC7A7D600849B1F /* Products */;
 			projectDirPath = "";
@@ -399,6 +408,20 @@
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		7ED9BD922FC7A7D900849B1F /* XCLocalSwiftPackageReference "VellumCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = VellumCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		7ED9BD912FC7A7D900849B1F /* VellumCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = VellumCore;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCConfigurationList section */
 		7ED9BD4B2FC7A7D600849B1F /* Build configuration list for PBXProject "vellum" */ = {

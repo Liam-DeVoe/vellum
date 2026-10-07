@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// `TextLayoutEngine` on its own, without an editor around it. The check that

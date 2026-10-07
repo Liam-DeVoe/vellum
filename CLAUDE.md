@@ -12,22 +12,30 @@ Everything goes through `just`; `just --list` describes each recipe and its flag
 
 ## Architecture
 
+The editor engine is the local Swift package `VellumCore/`. The app target holds only the document window and its file handling.
+
 ```
-AppDelegate                  (lifecycle, menu bar, document tracking)
-  └── EditorWindowController (window + scroll view + find bar; file I/O)
-        ├── EditorView       (the actual editor — a custom NSView)
-        │     ├── TextStorage        (UTF-16 buffer + line index)
-        │     ├── TextLayoutEngine   (rows, on demand)
-        │     │     └── WrapIndex    (visual ↔ logical mapping)
-        │     ├── SelectionSet       (every cursor, sorted/merged)
-        │     ├── EditBatch          (one undoable edit across every cursor)
-        │     ├── LineOperations     (indent / outdent / delete-line planning)
-        │     ├── SearchIndex        (find matches, patched on every edit)
-        │     ├── CaretLayers        (blinking carets + drop caret)
-        │     ├── KeyBindings → EditorCommand
-        │     └── WordBoundary
-        └── FindBar
+vellum app
+  AppDelegate                  (lifecycle, menu bar, document tracking)
+    └── EditorWindowController (one window holding an EditorPane; file I/O, save prompts)
+
+VellumCore
+  EditorPane                   (scroll view + EditorView + FindBar; the find actions)
+    ├── EditorView             (the actual editor — a custom NSView)
+    │     ├── TextStorage        (UTF-16 buffer + line index)
+    │     ├── TextLayoutEngine   (rows, on demand)
+    │     │     └── WrapIndex    (visual ↔ logical mapping)
+    │     ├── SelectionSet       (every cursor, sorted/merged)
+    │     ├── EditBatch          (one undoable edit across every cursor)
+    │     ├── LineOperations     (indent / outdent / delete-line planning)
+    │     ├── SearchIndex        (find matches, patched on every edit)
+    │     ├── CaretLayers        (blinking carets + drop caret)
+    │     ├── KeyBindings → EditorCommand
+    │     └── WordBoundary
+    └── FindBar
 ```
+
+Only what an embedding app needs is `public`: `EditorPane`, `EditorView`'s text/selection/search/edit API, `EditorTheme`, `EditorCommand`, `KeyBindings`, `Edit`, `Affinity`. The hooks other apps use (`theme`, `textInsets`, `lineSpacing`, `onSelectionChange`, `commandInterceptor`, `onEscape`, `onCommandClick`) default to vellum's behaviour; `ExtensionPointTests` pins each one.
 
 Each component's contract and invariants are doc comments at its definition — read those before touching it. Decisions that span files:
 
@@ -44,7 +52,7 @@ Each component's contract and invariants are doc comments at its definition — 
 
 ## Tests
 
-One target, `vellumTests`, using Swift Testing (`@Test`, `#expect`). `PerformanceTests.swift` is XCTest because only XCTest has `measure(metrics:)`. There is deliberately no UI-test target: XCUITest's permission prompt hangs unattended runs.
+One target, `vellumTests`, using Swift Testing (`@Test`, `#expect`). It covers VellumCore too, through `@testable import VellumCore`. `PerformanceTests.swift` is XCTest because only XCTest has `measure(metrics:)`. There is deliberately no UI-test target: XCUITest's permission prompt hangs unattended runs.
 
 Gotchas, the first of which reports success while testing nothing:
 

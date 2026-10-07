@@ -1,7 +1,7 @@
 import AppKit
 import CoreText
 
-final class EditorView: NSView, NSUserInterfaceValidations {
+public final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - State
 
@@ -9,12 +9,12 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Every cursor in the document, sorted and merged. `SelectionSet` owns
     /// those invariants; nothing here re-establishes them by hand.
-    private var selections = SelectionSet(.zero)
+    private var selections = SelectionSet(.zero) { didSet { onSelectionChange?() } }
 
     /// The cursor the single-cursor accessors, scrolling and Escape all refer to.
     private var primary: Selection { selections.primary }
 
-    var font: NSFont =
+    public var font: NSFont =
         NSFont(name: "Monaco", size: 14) ?? .monospacedSystemFont(ofSize: 14, weight: .regular)
     {
         didSet {
@@ -26,7 +26,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Visual width of a `\t`, measured in space-character advances. A tab
     /// renders to the next multiple of this width (elastic tab stops).
-    var tabWidthInSpaces: Int = 4 {
+    public var tabWidthInSpaces: Int = 4 {
         didSet {
             guard tabWidthInSpaces != oldValue else { return }
             engine.tabWidthInSpaces = tabWidthInSpaces
@@ -35,12 +35,62 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     /// Map from key chords to editor commands. Mutable so callers can rebind.
-    var keyBindings = KeyBindings()
+    public var keyBindings = KeyBindings()
 
-    let horizontalPadding: CGFloat = 5
-    let verticalPadding: CGFloat = 0
+    /// Space between the view's edges and the text. Top and bottom are part of
+    /// the scrollable document; left and right narrow the wrap width.
+    public var textInsets = NSEdgeInsets(top: 0, left: 5, bottom: 0, right: 5) {
+        didSet {
+            engine.topInset = textInsets.top
+            engine.bottomInset = textInsets.bottom
+            engine.wrapWidth = wrapWidth
+            layoutDidChange()
+            updateCaret()
+        }
+    }
 
-    var onChange: (() -> Void)?
+    /// The left inset. Tests treat it as the margin on both sides, which holds
+    /// for the default insets.
+    var horizontalPadding: CGFloat { textInsets.left }
+
+    /// Colours for everything the editor paints. `.system` is vellum's look.
+    public var theme = EditorTheme.system {
+        didSet {
+            engine.textColor = theme.text
+            carets.color = theme.caret
+            needsDisplay = true
+        }
+    }
+
+    /// Extra space added to every row, split evenly above and below the text.
+    /// Rows stay a uniform height, which the layout engine depends on.
+    public var lineSpacing: CGFloat = 0 {
+        didSet {
+            guard lineSpacing != oldValue else { return }
+            engine.extraLineSpacing = lineSpacing
+            layoutDidChange()
+            updateCaret()
+        }
+    }
+
+    /// Fires once after every change to the text.
+    public var onChange: (() -> Void)?
+
+    /// Fires whenever the cursors change, including when an edit moves them and
+    /// when `loadText` resets them.
+    public var onSelectionChange: (() -> Void)?
+
+    /// Sees every key-bound command before it runs. Return true to swallow it.
+    /// Commands run through `execute(_:)` directly are not offered.
+    public var commandInterceptor: ((EditorCommand) -> Bool)?
+
+    /// Escape with a single cursor, which has nothing to collapse. Return true to
+    /// consume the key; otherwise it goes up the responder chain as before.
+    public var onEscape: (() -> Bool)?
+
+    /// A ⌘-click at a document offset. Return true to skip the click's normal
+    /// caret placement.
+    public var onCommandClick: ((Int) -> Bool)?
 
     // MARK: - Layout
 
@@ -49,11 +99,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         font: font,
         wrapWidth: wrapWidth,
         tabWidthInSpaces: tabWidthInSpaces,
-        topInset: verticalPadding,
-        bottomInset: verticalPadding
+        topInset: textInsets.top,
+        bottomInset: textInsets.bottom
     )
 
-    private var wrapWidth: CGFloat { max(1, bounds.width - 2 * horizontalPadding) }
+    private var wrapWidth: CGFloat { max(1, bounds.width - textInsets.left - textInsets.right) }
 
     private func layoutDidChange() {
         invalidateIntrinsicContentSize()
@@ -74,26 +124,26 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return max(needed, minHeight)
     }
 
-    override var intrinsicContentSize: NSSize {
+    public override var intrinsicContentSize: NSSize {
         return NSSize(width: NSView.noIntrinsicMetric, height: targetFrameHeight)
     }
 
     // MARK: - Init
 
-    override init(frame frameRect: NSRect) {
+    public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         registerForDraggedTypes([.fileURL])
     }
-    required init?(coder: NSCoder) { fatalError() }
+    public required init?(coder: NSCoder) { fatalError() }
 
     deinit {
         typingGroupTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
-    override func viewDidMoveToSuperview() {
+    public override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
         NotificationCenter.default.removeObserver(
             self,
@@ -114,12 +164,12 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     @objc private func scrollClipFrameChanged(_ note: Notification) { syncFrameHeight() }
 
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    public override var isFlipped: Bool { true }
+    public override var acceptsFirstResponder: Bool { true }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+    public override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
 
-    override func setFrameSize(_ newSize: NSSize) {
+    public override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = newSize.width != frame.width
         super.setFrameSize(newSize)
         if widthChanged {
@@ -132,38 +182,38 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Public accessors
 
-    var text: String { storage.string }
-    var selectionRange: NSRange { primary.range }
-    var hasSelection: Bool { selections.hasRange }
-    var caret: Int { primary.head }
-    var caretAffinity: Affinity { primary.affinity }
-    var textLength: Int { storage.length }
+    public var text: String { storage.string }
+    public var selectionRange: NSRange { primary.range }
+    public var hasSelection: Bool { selections.hasRange }
+    public var caret: Int { primary.head }
+    public var caretAffinity: Affinity { primary.affinity }
+    public var textLength: Int { storage.length }
 
     /// Every cursor's range, sorted.
-    var selectionRanges: [NSRange] { selections.ranges }
-    var cursorCount: Int { selections.count }
+    public var selectionRanges: [NSRange] { selections.ranges }
+    public var cursorCount: Int { selections.count }
 
     /// The selected text. Cheaper than slicing `text`, which materialises the
     /// whole document. With several cursors this is what the clipboard gets:
     /// one line per cursor, in document order, which is what lets a copy from N
     /// cursors paste back into N cursors.
-    var selectedText: String {
+    public var selectedText: String {
         guard selections.isMultiple else { return storage.substring(primary.range) }
         return selections.all.map { storage.substring($0.range) }.joined(separator: "\n")
     }
 
     /// Rows the document occupies once soft wrapping is taken into account.
-    var visualRowCount: Int { engine.visualLineCount }
+    public var visualRowCount: Int { engine.visualLineCount }
 
     /// True when the document is empty or holds only whitespace. Linear in the
     /// document — see `TextStorage.isWhitespaceOnly`.
-    var isWhitespaceOnly: Bool { storage.isWhitespaceOnly }
+    public var isWhitespaceOnly: Bool { storage.isWhitespaceOnly }
 
     // MARK: - Caret
 
-    private lazy var carets = CaretLayers(view: self)
+    private lazy var carets = CaretLayers(view: self, color: theme.caret)
 
-    override func viewDidChangeEffectiveAppearance() {
+    public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         carets.appearanceDidChange()
     }
@@ -199,8 +249,8 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Drawing
 
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.textBackgroundColor.setFill()
+    public override func draw(_ dirtyRect: NSRect) {
+        theme.background.setFill()
         dirtyRect.fill()
 
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -221,9 +271,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         if !search.matches.isEmpty {
             for i in search.indices(intersecting: charSpan(ofRows: rows)) {
                 let color: NSColor =
-                    (i == search.currentIndex)
-                    ? NSColor.systemOrange.withAlphaComponent(0.55)
-                    : NSColor.systemYellow.withAlphaComponent(0.35)
+                    (i == search.currentIndex) ? theme.currentFindMatch : theme.findMatch
                 color.setFill()
                 for rect in rowRects(for: search.matches[i], rows: rows) { rect.fill() }
             }
@@ -231,8 +279,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
         if selections.hasRange {
             let selColor: NSColor =
-                (window?.isKeyWindow ?? false)
-                ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor
+                (window?.isKeyWindow ?? false) ? theme.selection : theme.inactiveSelection
             selColor.setFill()
             // Only the cursors that reach these rows, found by binary search, so
             // the fill stays proportional to the rect being painted rather than
@@ -247,7 +294,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         for v in rows {
             let row = engine.visualLine(at: v)
             ctx.saveGState()
-            ctx.translateBy(x: horizontalPadding, y: row.baselineY)
+            ctx.translateBy(x: textInsets.left, y: row.baselineY)
             ctx.scaleBy(x: 1, y: -1)
             ctx.textPosition = .zero
             CTLineDraw(engine.ctLine(at: v), ctx)
@@ -258,7 +305,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         updateCaret()
     }
 
-    var caretRect: CGRect? {
+    public var caretRect: CGRect? {
         caretRect(atCharIndex: primary.head, affinity: primary.affinity)
     }
 
@@ -272,12 +319,19 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return NSRange(location: lo, length: hi - lo)
     }
 
-    func caretRect(atCharIndex index: Int, affinity: Affinity = .downstream) -> CGRect? {
+    /// Where a caret at `index` is drawn, in this view's (flipped) coordinates.
+    /// It spans the text's height, not the extra `lineSpacing` around it.
+    public func caretRect(atCharIndex index: Int, affinity: Affinity = .downstream) -> CGRect? {
         guard engine.visualLineCount > 0 else { return nil }
         let v = engine.visualIndex(forCharIndex: index, affinity: affinity)
         let row = engine.visualLine(at: v)
         let x = engine.caretX(ofCharIndex: index, affinity: affinity, inRow: row)
-        return CGRect(x: horizontalPadding + x, y: row.topY, width: 2, height: row.height)
+        return CGRect(
+            x: textInsets.left + x,
+            y: row.topY + lineSpacing / 2,
+            width: 2,
+            height: row.height - lineSpacing
+        )
     }
 
     /// Fill rectangles for `range`, restricted to the rows being painted.
@@ -301,14 +355,14 @@ final class EditorView: NSView, NSUserInterfaceValidations {
                 // text container rather than hugging the text. An empty line in the middle
                 // of a selection has no glyphs at all, and this is the only thing that
                 // draws it.
-                x2 = max(x2, bounds.width - 2 * horizontalPadding)
+                x2 = max(x2, bounds.width - textInsets.left - textInsets.right)
             }
             if x2 <= x1 { continue }
             // Snap to the backing pixel grid so vertically adjacent rects share an exact
             // edge. Otherwise fractional line heights leave anti-aliased seams (faint white
             // strips) between lines of a multi-line selection.
             let rect = CGRect(
-                x: horizontalPadding + x1,
+                x: textInsets.left + x1,
                 y: row.topY,
                 width: x2 - x1,
                 height: row.height
@@ -320,7 +374,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Editing (with coalesced undo)
 
-    func replaceCharacters(in range: NSRange, with replacement: String, coalescable: Bool = false) {
+    public func replaceCharacters(
+        in range: NSRange,
+        with replacement: String,
+        coalescable: Bool = false
+    ) {
         replaceCharacters(
             in: [Edit(range: range, replacement: replacement)],
             coalescable: coalescable
@@ -335,7 +393,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// keeps the search index in step, and fires `onChange` once at the end.
     /// Afterwards each cursor is a caret just past what its own edit inserted;
     /// see `EditBatch` for how overlapping edits combine.
-    func replaceCharacters(
+    public func replaceCharacters(
         in edits: [Edit],
         primary: Int = 0,
         actionName: String? = nil,
@@ -509,7 +567,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// Collapses to one cursor at `range`. Setting the selection outright — a
     /// click, Select All, a find hit — is how the editor gets back to a single
     /// cursor.
-    func setSelection(_ range: NSRange, affinity: Affinity = .downstream) {
+    public func setSelection(_ range: NSRange, affinity: Affinity = .downstream) {
         endTypingGroup()
         selections = SelectionSet(Selection(range, affinity: affinity).clamped(to: textLength))
         afterSelectionChange()
@@ -517,7 +575,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Replaces every cursor. Ranges may arrive in any order and may overlap;
     /// they come back sorted and merged.
-    func setSelections(_ ranges: [NSRange], primary: Int = 0) {
+    public func setSelections(_ ranges: [NSRange], primary: Int = 0) {
         endTypingGroup()
         selections = SelectionSet(ranges.map { Selection($0) }, primary: primary)
             .clamped(to: textLength)
@@ -526,7 +584,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Collapses to one cursor. When `extending`, it keeps the primary cursor's
     /// anchor and drops the secondaries, the way a shift-click does.
-    func setCaret(_ position: Int, extending: Bool = false, affinity: Affinity = .downstream) {
+    public func setCaret(
+        _ position: Int,
+        extending: Bool = false,
+        affinity: Affinity = .downstream
+    ) {
         endTypingGroup()
         selections = SelectionSet(
             placingCaret(primary, at: position, extending: extending, affinity: affinity)
@@ -720,7 +782,13 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         guard let rect = caretRect(atCharIndex: cursor.head, affinity: cursor.affinity) else {
             return
         }
-        scrollToVisible(rect.insetBy(dx: -horizontalPadding, dy: -verticalPadding))
+        let padded = CGRect(
+            x: rect.minX - textInsets.left,
+            y: rect.minY - textInsets.top,
+            width: rect.width + textInsets.left + textInsets.right,
+            height: rect.height + textInsets.top + textInsets.bottom
+        )
+        scrollToVisible(padded)
     }
 
     // MARK: - Multiple cursors
@@ -810,26 +878,26 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     private lazy var search = SearchIndex(storage: storage)
 
-    var searchQuery: String { search.query }
-    var searchMatches: [NSRange] { search.matches }
-    var currentMatchIndex: Int? { search.currentIndex }
-    var onSearchUpdate: (() -> Void)?
+    public var searchQuery: String { search.query }
+    public var searchMatches: [NSRange] { search.matches }
+    public var currentMatchIndex: Int? { search.currentIndex }
+    public var onSearchUpdate: (() -> Void)?
 
-    func setSearch(query: String) {
+    public func setSearch(query: String) {
         search.setQuery(query)
         if let match = search.selectMatch(atOrAfter: caret) { setSelection(match) }
         onSearchUpdate?()
         needsDisplay = true
     }
 
-    func clearSearch() {
+    public func clearSearch() {
         search.clear()
         onSearchUpdate?()
         needsDisplay = true
     }
 
-    func findNext() { stepMatch(+1) }
-    func findPrevious() { stepMatch(-1) }
+    public func findNext() { stepMatch(+1) }
+    public func findPrevious() { stepMatch(-1) }
 
     private func stepMatch(_ delta: Int) {
         guard let match = search.step(by: delta) else { return }
@@ -837,14 +905,14 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         onSearchUpdate?()
     }
 
-    func replaceCurrentMatch(with replacement: String) {
+    public func replaceCurrentMatch(with replacement: String) {
         guard let current = search.currentMatch else { return }
         replaceCharacters(in: current, with: replacement)
         if let match = search.selectMatch(atOrAfter: caret) { setSelection(match) }
         onSearchUpdate?()
     }
 
-    func replaceAllMatches(with replacement: String) {
+    public func replaceAllMatches(with replacement: String) {
         let matches = search.matches
         guard let first = matches.first, let last = matches.last else { return }
 
@@ -884,7 +952,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// Runs `command`. `isRepeat` carries the originating key event's autorepeat
     /// flag, which a couple of commands need in order to stop rather than run on
     /// while the key is held.
-    func execute(_ command: EditorCommand, isRepeat: Bool = false) {
+    public func execute(_ command: EditorCommand, isRepeat: Bool = false) {
         switch command {
         case .moveLeft(let ext): moveHorizontal(-1, extending: ext)
         case .moveRight(let ext): moveHorizontal(1, extending: ext)
@@ -924,11 +992,13 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     /// is looked up in the key-binding table and dispatched as an
     /// `EditorCommand`, and unbound events insert their raw scalars. The trade
     /// is that IME and dead-key composition are not implemented.
-    override func keyDown(with event: NSEvent) {
+    public override func keyDown(with event: NSEvent) {
         if let cmd = keyBindings.command(for: event) {
+            if commandInterceptor?(cmd) == true { return }
             // With one cursor there is nothing for Escape to collapse, and the
             // key belongs to whatever is up the responder chain instead.
             if cmd == .collapseCursors && !selections.isMultiple {
+                if onEscape?() == true { return }
                 super.keyDown(with: event)
                 return
             }
@@ -963,11 +1033,13 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private var dragGranularity: DragGranularity = .character
     private var dragAnchorRange = NSRange(location: 0, length: 0)
 
-    override func mouseDown(with event: NSEvent) {
+    public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         endTypingGroup()
         let pt = convert(event.locationInWindow, from: nil)
         let (idx, aff) = charIndexAndAffinity(at: pt)
+
+        if event.modifierFlags.contains(.command), onCommandClick?(idx) == true { return }
 
         if event.modifierFlags.contains(.shift) {
             setCaret(idx, extending: true, affinity: aff)
@@ -993,7 +1065,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    override func mouseDragged(with event: NSEvent) {
+    public override func mouseDragged(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let (idx, aff) = charIndexAndAffinity(at: pt)
         switch dragGranularity {
@@ -1036,7 +1108,7 @@ final class EditorView: NSView, NSUserInterfaceValidations {
     private func charIndexAndAffinity(at point: CGPoint) -> (Int, Affinity) {
         guard engine.visualLineCount > 0 else { return (0, .downstream) }
         let row = engine.visualLine(at: engine.visualIndex(forY: point.y))
-        let position = engine.charIndex(atX: point.x - horizontalPadding, inRow: row)
+        let position = engine.charIndex(atX: point.x - textInsets.left, inRow: row)
         return (position, row.affinity(at: position))
     }
 
@@ -1060,11 +1132,11 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return urls.map(\.path).joined(separator: "\n")
     }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         draggingUpdated(sender)
     }
 
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard acceptsDrag(sender) else {
             carets.hideDropCaret()
             return []
@@ -1074,15 +1146,15 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         return .copy
     }
 
-    override func draggingExited(_ sender: NSDraggingInfo?) { carets.hideDropCaret() }
+    public override func draggingExited(_ sender: NSDraggingInfo?) { carets.hideDropCaret() }
 
-    override func draggingEnded(_ sender: NSDraggingInfo) { carets.hideDropCaret() }
+    public override func draggingEnded(_ sender: NSDraggingInfo) { carets.hideDropCaret() }
 
-    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    public override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
         acceptsDrag(sender)
     }
 
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         carets.hideDropCaret()
         guard let text = Self.droppedPathText(from: sender.draggingPasteboard) else { return false }
         window?.makeFirstResponder(self)
@@ -1120,18 +1192,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - First responder
 
-    override func becomeFirstResponder() -> Bool {
+    public override func becomeFirstResponder() -> Bool {
         updateCaret()
         return super.becomeFirstResponder()
     }
-    override func resignFirstResponder() -> Bool {
+    public override func resignFirstResponder() -> Bool {
         endTypingGroup()
         updateCaret()
         needsDisplay = true
         return super.resignFirstResponder()
     }
 
-    override func viewDidMoveToWindow() {
+    public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         let observed: [(NSNotification.Name, Selector)] = [
             (NSWindow.didBecomeKeyNotification, #selector(windowKeyChanged(_:))),
@@ -1169,7 +1241,9 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Loading
 
-    func loadText(_ newText: String) {
+    /// Replaces the whole document, leaving one caret at the start. Clears this
+    /// editor's undo history and search matches.
+    public func loadText(_ newText: String) {
         endTypingGroup()
         storage.replaceAll(with: newText)
         engine.reloaded()
@@ -1184,18 +1258,18 @@ final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Standard edit actions
 
-    @objc func copy(_ sender: Any?) {
+    @objc public func copy(_ sender: Any?) {
         guard hasSelection else { return }
         let pb = NSPasteboard.general
         pb.declareTypes([.string], owner: nil)
         pb.setString(selectedText, forType: .string)
     }
-    @objc func cut(_ sender: Any?) {
+    @objc public func cut(_ sender: Any?) {
         copy(sender)
         guard hasSelection else { return }
         editEachCursor { Edit(range: $0.range, replacement: "") }
     }
-    @objc func paste(_ sender: Any?) {
+    @objc public func paste(_ sender: Any?) {
         guard let str = NSPasteboard.general.string(forType: .string) else { return }
         pasteText(str)
     }
@@ -1237,14 +1311,14 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         }
         return pieces.count == cursorCount ? pieces : []
     }
-    override func selectAll(_ sender: Any?) {
+    public override func selectAll(_ sender: Any?) {
         setSelection(NSRange(location: 0, length: textLength))
     }
-    @objc func undo(_ sender: Any?) {
+    @objc public func undo(_ sender: Any?) {
         endTypingGroup()
         undoManager?.undo()
     }
-    @objc func redo(_ sender: Any?) {
+    @objc public func redo(_ sender: Any?) {
         endTypingGroup()
         undoManager?.redo()
     }
@@ -1273,14 +1347,14 @@ final class EditorView: NSView, NSUserInterfaceValidations {
         font = NSFont(descriptor: font.fontDescriptor, size: newSize) ?? font
     }
 
-    @objc func makeTextBigger(_ sender: Any?) { adjustFontSize(by: fontSizeStep) }
-    @objc func makeTextSmaller(_ sender: Any?) { adjustFontSize(by: -fontSizeStep) }
-    @objc func resetFontSize(_ sender: Any?) {
+    @objc public func makeTextBigger(_ sender: Any?) { adjustFontSize(by: fontSizeStep) }
+    @objc public func makeTextSmaller(_ sender: Any?) { adjustFontSize(by: -fontSizeStep) }
+    @objc public func resetFontSize(_ sender: Any?) {
         guard let baseline = defaultFontSize else { return }
         adjustFontSize(by: baseline - font.pointSize)
     }
 
-    func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+    public func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)), #selector(cut(_:)): return hasSelection
         case #selector(undo(_:)): return undoManager?.canUndo ?? false

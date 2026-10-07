@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// `SearchIndex` on its own, without an editor around it. The editor-level

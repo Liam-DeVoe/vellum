@@ -1,5 +1,6 @@
 import AppKit
 
+@testable import VellumCore
 @testable import vellum
 
 /// Builds layout engines and editors sized in character columns rather than

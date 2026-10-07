@@ -2,6 +2,7 @@ import AppKit
 import CoreText
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// The editor keeps three derived indexes up to date as the text changes: the

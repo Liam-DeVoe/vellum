@@ -34,12 +34,19 @@ cmd="$1"
 # runs the old tests. (A removed file at least fails loudly.) Observed on Xcode
 # 16.0. Dropping the PIF cache only regenerates the project description; the
 # incremental build state next to it survives, so the cost is under a second.
+#
+# Local Swift packages (XCLocalSwiftPackageReference) get the same treatment:
+# their Sources directories are fingerprinted too, so a file added to a package
+# that this project builds is picked up without a clean.
 sync_folders() {
   local proj
   for proj in *.xcodeproj/project.pbxproj; do
     [ -f "$proj" ] || continue
     awk '/isa = PBXFileSystemSynchronizedRootGroup/ { inside = 1 }
          inside && /path = / { sub(/.*path = "?/, ""); sub(/"?;.*/, ""); print; inside = 0 }' "$proj"
+    awk '/isa = XCLocalSwiftPackageReference/ { inside = 1 }
+         inside && /relativePath = / { sub(/.*relativePath = "?/, ""); sub(/"?;.*/, ""); print; inside = 0 }' "$proj" |
+      while read -r pkg; do [ -d "$pkg/Sources" ] && echo "$pkg/Sources"; done
   done
 }
 refresh_pif_cache() {

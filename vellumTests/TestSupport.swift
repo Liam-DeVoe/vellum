@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 // Helpers shared across suites. Editor and layout-engine construction lives in

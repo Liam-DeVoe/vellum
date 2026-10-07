@@ -2,9 +2,14 @@ import Foundation
 
 /// One replacement. A multi-cursor command produces one of these per cursor
 /// and hands the lot to `EditorView.replaceCharacters(in:primary:actionName:coalescable:)`.
-struct Edit: Equatable {
-    let range: NSRange
-    let replacement: String
+public struct Edit: Equatable {
+    public let range: NSRange
+    public let replacement: String
+
+    public init(range: NSRange, replacement: String) {
+        self.range = range
+        self.replacement = replacement
+    }
 
     /// An edit that changes nothing. Cursors that have nothing to do — a
     /// backspace at offset zero — contribute one of these, which is what keeps

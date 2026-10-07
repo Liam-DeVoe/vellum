@@ -66,6 +66,26 @@ final class TextLayoutEngine {
     var topInset: CGFloat
     var bottomInset: CGFloat
 
+    /// Points added to every row's height, half above the text and half below.
+    /// Rows stay uniform, so geometry is still division rather than a search.
+    var extraLineSpacing: CGFloat = 0 {
+        didSet {
+            guard extraLineSpacing != oldValue else { return }
+            refreshFontMetrics()
+        }
+    }
+
+    /// Colour the rows are drawn in. Changing it rebuilds only the cached rows;
+    /// wrapping doesn't depend on colour.
+    var textColor: NSColor = .textColor {
+        didSet {
+            refreshFontMetrics()
+            ctLineCache.removeAll(keepingCapacity: true)
+            memoTypesetterLine = -1
+            memoTypesetter = nil
+        }
+    }
+
     private(set) var lineHeight: CGFloat = 0
     private var ascent: CGFloat = 0
 
@@ -453,8 +473,8 @@ final class TextLayoutEngine {
     // MARK: - Font metrics
 
     private func refreshFontMetrics() {
-        ascent = font.ascender
-        lineHeight = ascent - font.descender + font.leading
+        ascent = font.ascender + extraLineSpacing / 2
+        lineHeight = font.ascender - font.descender + font.leading + extraLineSpacing
 
         // Core Text's default tab stops sit at 28pt — ~3.33 character widths in a
         // 14pt monospace font, which is neither a whole number of characters nor
@@ -465,7 +485,7 @@ final class TextLayoutEngine {
         paragraph.tabStops = []
         paragraph.defaultTabInterval = CGFloat(max(1, tabWidthInSpaces)) * spaceWidth
         attributes = [
-            .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph,
+            .font: font, .foregroundColor: textColor, .paragraphStyle: paragraph,
         ]
 
         let ctFont = font as CTFont

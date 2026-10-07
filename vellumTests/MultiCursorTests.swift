@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// Multiple cursors, following VSCode wherever TextEdit has nothing to say.

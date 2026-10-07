@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// ⌥← and ⌥→, which follow VSCode so that they agree with ⌥⌫ and ⌥⌦ about what

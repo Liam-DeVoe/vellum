@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+@testable import VellumCore
 @testable import vellum
 
 /// The ordering, merging and primary-tracking rules the whole multi-cursor
