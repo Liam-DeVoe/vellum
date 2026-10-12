@@ -62,6 +62,25 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         }
     }
 
+    /// Styled spans of a line, such as links. Given one logical line's text
+    /// (without its terminator), returns spans with ranges into that text. Asked
+    /// only for lines being drawn or hovered, so it should depend on nothing but
+    /// the line; call `refreshDecorations()` when something else changes it.
+    public var decorations: ((String) -> [LineDecoration])? {
+        didSet {
+            engine.decorations = decorations
+            updateTrackingAreas()
+            needsDisplay = true
+        }
+    }
+
+    /// Repaints with fresh answers from `decorations`, for when something other
+    /// than the text changed what it returns.
+    public func refreshDecorations() {
+        engine.invalidateDecorations()
+        needsDisplay = true
+    }
+
     /// Extra space added to every row, split evenly above and below the text.
     /// Rows stay a uniform height, which the layout engine depends on.
     public var lineSpacing: CGFloat = 0 {
@@ -91,6 +110,12 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// A ⌘-click at a document offset. Return true to skip the click's normal
     /// caret placement.
     public var onCommandClick: ((Int) -> Bool)?
+
+    /// Tracks the mouse while `decorations` is set, for the ⌘-hover pointing hand.
+    private var hoverTrackingArea: NSTrackingArea?
+    /// Whether the pointing hand is showing, so it can be put back to the I-beam
+    /// when ⌘ is released or the mouse leaves a clickable span.
+    private var showingHoverCursor = false
 
     // MARK: - Layout
 
@@ -168,6 +193,70 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     public override var acceptsFirstResponder: Bool { true }
 
     public override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = hoverTrackingArea {
+            removeTrackingArea(area)
+            hoverTrackingArea = nil
+        }
+        guard decorations != nil else { return }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateHoverCursor(modifiers: event.modifierFlags, locationInWindow: event.locationInWindow)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        showingHoverCursor = false
+    }
+
+    public override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let window else { return }
+        updateHoverCursor(
+            modifiers: event.modifierFlags,
+            locationInWindow: window.mouseLocationOutsideOfEventStream
+        )
+    }
+
+    /// Costs one row lookup and one `decorations` call for that line, and only
+    /// while ⌘ is held.
+    private func updateHoverCursor(modifiers: NSEvent.ModifierFlags, locationInWindow: CGPoint) {
+        guard decorations != nil else { return }
+        let point = convert(locationInWindow, from: nil)
+        guard visibleRect.contains(point) else {
+            // Outside the text, whatever is under the mouse owns the cursor.
+            showingHoverCursor = false
+            return
+        }
+        if modifiers.contains(.command) && isClickable(at: charIndexAndAffinity(at: point).0) {
+            NSCursor.pointingHand.set()
+            showingHoverCursor = true
+        } else if showingHoverCursor {
+            NSCursor.iBeam.set()
+            showingHoverCursor = false
+        }
+    }
+
+    /// Whether document offset `index` is inside a clickable decoration.
+    func isClickable(at index: Int) -> Bool {
+        guard let decorations else { return false }
+        let content = storage.contentRange(ofLine: storage.lineIndex(containing: index))
+        let offset = index - content.location
+        return decorations(storage.substring(content)).contains {
+            $0.isClickable && $0.touches(offset)
+        }
+    }
 
     public override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = newSize.width != frame.width

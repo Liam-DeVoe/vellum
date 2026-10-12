@@ -86,6 +86,16 @@ final class TextLayoutEngine {
         }
     }
 
+    /// Styled spans of a logical line, given its text. Called only when a row is
+    /// built, so it costs one call per visible line. Decorations don't affect
+    /// wrapping, so a change in what this returns needs only `invalidateDecorations()`.
+    var decorations: ((String) -> [LineDecoration])? {
+        didSet { invalidateCTLineCache() }
+    }
+
+    /// Rebuilds the cached rows, for when `decorations` would now answer differently.
+    func invalidateDecorations() { invalidateCTLineCache() }
+
     private(set) var lineHeight: CGFloat = 0
     private var ascent: CGFloat = 0
 
@@ -445,9 +455,7 @@ final class TextLayoutEngine {
         let lineStart = storage.lineStarts[row.logicalLine]
         if wrap.segmentCount(ofLine: row.logicalLine) == 1 {
             let text = storage.substring(row.contentRange)
-            return CTLineCreateWithAttributedString(
-                NSAttributedString(string: text, attributes: attributes)
-            )
+            return CTLineCreateWithAttributedString(decorated(text))
         }
         let typesetter = typesetter(forLogicalLine: row.logicalLine)
         return CTTypesetterCreateLine(
@@ -462,12 +470,25 @@ final class TextLayoutEngine {
     private func typesetter(forLogicalLine line: Int) -> CTTypesetter {
         if memoTypesetterLine == line, let existing = memoTypesetter { return existing }
         let text = storage.substring(storage.contentRange(ofLine: line))
-        let created = CTTypesetterCreateWithAttributedString(
-            NSAttributedString(string: text, attributes: attributes)
-        )
+        let created = CTTypesetterCreateWithAttributedString(decorated(text))
         memoTypesetterLine = line
         memoTypesetter = created
         return created
+    }
+
+    /// A logical line's text with the base attributes and any `decorations`.
+    private func decorated(_ text: String) -> NSAttributedString {
+        guard let spans = decorations?(text), !spans.isEmpty else {
+            return NSAttributedString(string: text, attributes: attributes)
+        }
+        let out = NSMutableAttributedString(string: text, attributes: attributes)
+        let whole = NSRange(location: 0, length: out.length)
+        for span in spans {
+            let range = NSIntersectionRange(span.range, whole)
+            guard range.length > 0, let color = span.color else { continue }
+            out.addAttribute(.foregroundColor, value: color, range: range)
+        }
+        return out
     }
 
     // MARK: - Font metrics
