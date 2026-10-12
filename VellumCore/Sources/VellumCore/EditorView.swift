@@ -239,13 +239,25 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             showingHoverCursor = false
             return
         }
-        if modifiers.contains(.command) && isClickable(at: charIndexAndAffinity(at: point).0) {
+        if cursor(at: point, modifiers: modifiers) == .pointingHand {
             NSCursor.pointingHand.set()
             showingHoverCursor = true
         } else if showingHoverCursor {
             NSCursor.iBeam.set()
             showingHoverCursor = false
         }
+    }
+
+    /// The cursor the editor shows at `point`, in its own coordinates, with
+    /// `modifiers` held: the pointing hand over a clickable decoration while ⌘ is
+    /// down, and the I-beam otherwise. For hosts that set the cursor themselves.
+    public func cursor(at point: CGPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor {
+        if decorations != nil, modifiers.contains(.command),
+            isClickable(at: charIndexAndAffinity(at: point).0)
+        {
+            return .pointingHand
+        }
+        return .iBeam
     }
 
     /// Whether document offset `index` is inside a clickable decoration.
