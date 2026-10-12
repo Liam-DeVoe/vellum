@@ -35,7 +35,7 @@ VellumCore
     └── FindBar
 ```
 
-Only what an embedding app needs is `public`: `EditorPane`, `EditorView`'s text/selection/search/edit API, `EditorTheme`, `EditorCommand`, `KeyBindings`, `Edit`, `Affinity`. The hooks other apps use (`theme`, `textInsets`, `lineSpacing`, `onSelectionChange`, `commandInterceptor`, `onEscape`, `onCommandClick`, `decorations`) default to vellum's behaviour; `ExtensionPointTests` pins each one.
+Only what an embedding app needs is `public`: `EditorPane`, `EditorView`'s text/selection/search/edit API, `EditorTheme`, `EditorCommand`, `KeyBindings`, `Edit`, `Affinity`. The hooks other apps use (`theme`, `textInsets`, `lineSpacing`, `onSelectionChange`, `commandInterceptor`, `onEscape`, `decorations`, `onDecorationClick`, `onHoveredDecorationChange`) default to vellum's behaviour; `ExtensionPointTests` pins each one.
 
 Each component's contract and invariants are doc comments at its definition — read those before touching it. Decisions that span files:
 

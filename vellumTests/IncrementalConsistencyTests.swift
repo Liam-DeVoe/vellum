@@ -134,11 +134,9 @@ struct IncrementalConsistencyTests {
             let length = Int.random(in: 0...min(6, storage.length - location), using: &rng)
             let insert = rng.randomInsert(maxLength: 6)
 
-            let result = storage.replace(
-                NSRange(location: location, length: length),
-                with: insert
-            )
-            engine.applyEdit(result)
+            let range = NSRange(location: location, length: length)
+            let result = storage.replace(range, with: insert)
+            engine.applyEdit(result, replacing: range)
 
             Self.expectEngineMatchesRebuild(engine, columns: columns, step: step)
         }
@@ -155,9 +153,11 @@ struct IncrementalConsistencyTests {
         // Splitting and rejoining lines exercises the splice path.
         for step in 0..<40 {
             let at = (step * 17) % max(1, storage.length)
-            engine.applyEdit(storage.replace(NSRange(location: at, length: 0), with: "\n"))
+            let split = NSRange(location: at, length: 0)
+            engine.applyEdit(storage.replace(split, with: "\n"), replacing: split)
             Self.expectEngineMatchesRebuild(engine, columns: columns, step: step)
-            engine.applyEdit(storage.replace(NSRange(location: at, length: 1), with: ""))
+            let join = NSRange(location: at, length: 1)
+            engine.applyEdit(storage.replace(join, with: ""), replacing: join)
             Self.expectEngineMatchesRebuild(engine, columns: columns, step: 1000 + step)
         }
     }

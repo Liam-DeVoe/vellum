@@ -62,23 +62,30 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    /// Styled spans of a line, such as links. Given one logical line's text
-    /// (without its terminator), returns spans with ranges into that text. Asked
-    /// only for lines being drawn or hovered, so it should depend on nothing but
-    /// the line; call `refreshDecorations()` when something else changes it.
-    public var decorations: ((String) -> [LineDecoration])? {
-        didSet {
-            engine.decorations = decorations
-            updateTrackingAreas()
-            needsDisplay = true
-        }
+    /// Styled spans of the text, such as links, by document range. Setting them
+    /// redraws only the lines whose spans changed, so a host can set them all
+    /// again after every edit, normally from `onChange`.
+    ///
+    /// Until then, an edit keeps them with their text: spans after it move, and
+    /// spans it lands inside are dropped. `loadText` clears them. Where coloured
+    /// spans overlap, the one starting later wins. Each edit costs time in
+    /// proportion to the number of spans.
+    public var decorations: [TextDecoration] {
+        get { engine.decorations.spans }
+        set { setDecorations(DecorationSet(newValue)) }
     }
 
-    /// Repaints with fresh answers from `decorations`, for when something other
-    /// than the text changed what it returns.
-    public func refreshDecorations() {
-        engine.invalidateDecorations()
+    private func setDecorations(_ set: DecorationSet) {
+        let hadClickable = engine.decorations.hasClickable
+        engine.decorations = set
+        if set.hasClickable != hadClickable { updateTrackingAreas() }
         needsDisplay = true
+        if let hovered = hoveredDecorationRange,
+            !set.spans(touching: hovered).contains(where: { $0.isClickable && $0.range == hovered })
+        {
+            hoveredDecorationRange = nil
+            NSCursor.iBeam.set()
+        }
     }
 
     /// Extra space added to every row, split evenly above and below the text.
@@ -107,15 +114,26 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// consume the key; otherwise it goes up the responder chain as before.
     public var onEscape: (() -> Bool)?
 
-    /// A ⌘-click at a document offset. Return true to skip the click's normal
-    /// caret placement.
-    public var onCommandClick: ((Int) -> Bool)?
+    /// A ⌘-click on a clickable decoration, with its document range. The click
+    /// doesn't move the caret. ⌘-clicks anywhere else place the caret as usual.
+    public var onDecorationClick: ((NSRange) -> Void)?
 
-    /// Tracks the mouse while `decorations` is set, for the ⌘-hover pointing hand.
+    /// Called with `hoveredDecorationRange` each time it changes.
+    public var onHoveredDecorationChange: ((NSRange?) -> Void)?
+
+    /// The clickable decoration under the mouse while ⌘ is held, as a document
+    /// range, or nil. It's drawn underlined. Moving the mouse, pressing or
+    /// releasing ⌘, scrolling, editing, and the window losing key all update it.
+    public private(set) var hoveredDecorationRange: NSRange? {
+        didSet {
+            guard hoveredDecorationRange != oldValue else { return }
+            needsDisplay = true
+            onHoveredDecorationChange?(hoveredDecorationRange)
+        }
+    }
+
+    /// Tracks the mouse while a decoration is clickable, for the ⌘-hover pointing hand.
     private var hoverTrackingArea: NSTrackingArea?
-    /// Whether the pointing hand is showing, so it can be put back to the I-beam
-    /// when ⌘ is released or the mouse leaves a clickable span.
-    private var showingHoverCursor = false
 
     // MARK: - Layout
 
@@ -170,17 +188,22 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     public override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        NotificationCenter.default.removeObserver(
-            self,
-            name: NSView.frameDidChangeNotification,
-            object: nil
-        )
+        for name in [NSView.frameDidChangeNotification, NSView.boundsDidChangeNotification] {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
         if let clip = enclosingScrollView?.contentView {
             clip.postsFrameChangedNotifications = true
+            clip.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(scrollClipFrameChanged(_:)),
                 name: NSView.frameDidChangeNotification,
+                object: clip
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(scrolled(_:)),
+                name: NSView.boundsDidChangeNotification,
                 object: clip
             )
             syncFrameHeight()
@@ -188,6 +211,16 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     @objc private func scrollClipFrameChanged(_ note: Notification) { syncFrameHeight() }
+
+    /// Scrolling moves the text under a still mouse.
+    @objc private func scrolled(_ note: Notification) {
+        guard let window, hoveredDecorationRange != nil || NSEvent.modifierFlags.contains(.command)
+        else { return }
+        updateHoverCursor(
+            modifiers: NSEvent.modifierFlags,
+            locationInWindow: window.mouseLocationOutsideOfEventStream
+        )
+    }
 
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { true }
@@ -200,7 +233,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             removeTrackingArea(area)
             hoverTrackingArea = nil
         }
-        guard decorations != nil else { return }
+        guard engine.decorations.hasClickable else { return }
         let area = NSTrackingArea(
             rect: .zero,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
@@ -217,7 +250,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     public override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        showingHoverCursor = false
+        hoveredDecorationRange = nil
     }
 
     public override func flagsChanged(with event: NSEvent) {
@@ -229,22 +262,22 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         )
     }
 
-    /// Costs one row lookup and one `decorations` call for that line, and only
-    /// while ⌘ is held.
+    /// Sets `hoveredDecorationRange` and the cursor. Costs one row lookup and one
+    /// search of the decorations, and only while ⌘ is held.
     private func updateHoverCursor(modifiers: NSEvent.ModifierFlags, locationInWindow: CGPoint) {
-        guard decorations != nil else { return }
+        guard engine.decorations.hasClickable else { return }
         let point = convert(locationInWindow, from: nil)
         guard visibleRect.contains(point) else {
             // Outside the text, whatever is under the mouse owns the cursor.
-            showingHoverCursor = false
+            hoveredDecorationRange = nil
             return
         }
-        if cursor(at: point, modifiers: modifiers) == .pointingHand {
+        let wasHovering = hoveredDecorationRange != nil
+        hoveredDecorationRange = clickableRange(at: point, modifiers: modifiers)
+        if hoveredDecorationRange != nil {
             NSCursor.pointingHand.set()
-            showingHoverCursor = true
-        } else if showingHoverCursor {
+        } else if wasHovering {
             NSCursor.iBeam.set()
-            showingHoverCursor = false
         }
     }
 
@@ -252,22 +285,44 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// `modifiers` held: the pointing hand over a clickable decoration while ⌘ is
     /// down, and the I-beam otherwise. For hosts that set the cursor themselves.
     public func cursor(at point: CGPoint, modifiers: NSEvent.ModifierFlags) -> NSCursor {
-        if decorations != nil, modifiers.contains(.command),
-            isClickable(at: charIndexAndAffinity(at: point).0)
-        {
-            return .pointingHand
-        }
-        return .iBeam
+        clickableRange(at: point, modifiers: modifiers) == nil ? .iBeam : .pointingHand
     }
 
-    /// Whether document offset `index` is inside a clickable decoration.
-    func isClickable(at index: Int) -> Bool {
-        guard let decorations else { return false }
-        let content = storage.contentRange(ofLine: storage.lineIndex(containing: index))
-        let offset = index - content.location
-        return decorations(storage.substring(content)).contains {
-            $0.isClickable && $0.touches(offset)
-        }
+    /// The clickable decoration at `point` while `modifiers` include ⌘.
+    private func clickableRange(at point: CGPoint, modifiers: NSEvent.ModifierFlags) -> NSRange? {
+        guard engine.decorations.hasClickable, modifiers.contains(.command),
+            let index = charIndexUnder(point)
+        else { return nil }
+        return clickableRange(at: index)
+    }
+
+    /// The offset of the character drawn under `point`, or nil when no character
+    /// is: past the end of a row, below the last row, or in the insets. Unlike
+    /// `charIndexAndAffinity`, nothing is clamped to the nearest caret position,
+    /// which would put every point below the text on the document's last offset.
+    private func charIndexUnder(_ point: CGPoint) -> Int? {
+        guard engine.visualLineCount > 0 else { return nil }
+        let row = engine.visualLine(at: engine.visualIndex(forY: point.y))
+        guard point.y >= row.topY, point.y < row.topY + row.height else { return nil }
+        let x = point.x - textInsets.left
+        guard x >= 0, x < engine.width(ofRow: row) else { return nil }
+        // The nearest caret position is the character's start or end, whichever
+        // `x` is closer to.
+        let nearest = engine.charIndex(atX: x, inRow: row)
+        let index = engine.xOffset(ofCharIndex: nearest, inRow: row) > x ? nearest - 1 : nearest
+        guard index >= row.contentRange.location, index < row.contentEnd else { return nil }
+        return index
+    }
+
+    /// Whether the character at document offset `index` is inside a clickable
+    /// decoration.
+    func isClickable(at index: Int) -> Bool { clickableRange(at: index) != nil }
+
+    /// The document range of the clickable decoration containing the character
+    /// at offset `index`.
+    func clickableRange(at index: Int) -> NSRange? {
+        engine.decorations.spans(touching: NSRange(location: index, length: 0))
+            .first { $0.isClickable && NSLocationInRange(index, $0.range) }?.range
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -403,7 +458,54 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         }
         ctx.restoreGState()
 
+        drawHoverUnderline(rows: rows)
         updateCaret()
+    }
+
+    /// Underlines `hoveredDecorationRange`, each stretch in the colour its text is
+    /// drawn in, the way an underlined link looks in a browser.
+    private func drawHoverUnderline(rows: Range<Int>) {
+        guard let range = hoveredDecorationRange else { return }
+        let colored = engine.decorations.spans(touching: range).filter { $0.color != nil }
+        var cuts: Set<Int> = [range.location, range.end]
+        for span in colored {
+            for cut in [span.range.location, span.range.end]
+            where cut > range.location && cut < range.end {
+                cuts.insert(cut)
+            }
+        }
+        let sorted = cuts.sorted()
+        for (start, end) in zip(sorted, sorted.dropFirst()) {
+            // Spans starting later paint over earlier ones, as in the text.
+            let color = colored.last { $0.range.location <= start && start < $0.range.end }?.color
+            (color ?? theme.text).setFill()
+            for rect in underlineRects(for: NSRange(location: start, length: end - start), rows: rows) {
+                rect.fill()
+            }
+        }
+    }
+
+    /// One underline per row `range` covers, under the glyphs only.
+    private func underlineRects(for range: NSRange, rows: Range<Int>) -> [CGRect] {
+        let thickness = max(1, font.underlineThickness)
+        var rects: [CGRect] = []
+        for v in rows {
+            let row = engine.visualLine(at: v)
+            let start = max(range.location, row.range.location)
+            let end = min(range.end, row.contentEnd)
+            guard end > start else { continue }
+            let x1 = engine.xOffset(ofCharIndex: start, inRow: row)
+            let x2 = engine.xOffset(ofCharIndex: end, inRow: row)
+            // `underlinePosition` is below the baseline, so negative.
+            let rect = CGRect(
+                x: textInsets.left + x1,
+                y: row.baselineY - font.underlinePosition - thickness / 2,
+                width: x2 - x1,
+                height: thickness
+            )
+            rects.append(backingAlignedRect(rect, options: .alignAllEdgesNearest))
+        }
+        return rects
     }
 
     public var caretRect: CGRect? {
@@ -533,11 +635,14 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         let carets = batch.caretsAfter.map { Selection.caret(at: $0) }
         for edit in batch.edits.reversed() {
             let result = storage.replace(edit.range, with: edit.replacement)
-            engine.applyEdit(result)
+            engine.applyEdit(result, replacing: edit.range)
             searchDidReplace(edit.range, withLength: edit.replacement.utf16.count)
         }
 
+        // The edits may have dropped the last clickable span.
+        if hoverTrackingArea != nil, !engine.decorations.hasClickable { updateTrackingAreas() }
         selections = SelectionSet(carets, primary: batch.primary)
+        hoveredDecorationRange = nil
         layoutDidChange()
         updateCaret()
         scrollCaretIntoView()
@@ -1140,7 +1245,10 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         let pt = convert(event.locationInWindow, from: nil)
         let (idx, aff) = charIndexAndAffinity(at: pt)
 
-        if event.modifierFlags.contains(.command), onCommandClick?(idx) == true { return }
+        if let onDecorationClick, let range = clickableRange(at: pt, modifiers: event.modifierFlags) {
+            onDecorationClick(range)
+            return
+        }
 
         if event.modifierFlags.contains(.shift) {
             setCaret(idx, extending: true, affinity: aff)
@@ -1325,7 +1433,11 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         updateCaret()
     }
 
-    @objc private func windowKeyChanged(_ note: Notification) { updateCaret() }
+    @objc private func windowKeyChanged(_ note: Notification) {
+        // Without key, ⌘ being released never arrives.
+        if window?.isKeyWindow != true { hoveredDecorationRange = nil }
+        updateCaret()
+    }
 
     /// Repaints when the window becomes visible again, after being covered by
     /// another window, sent to another Space, or shown in Mission Control.
@@ -1346,9 +1458,11 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// editor's undo history and search matches.
     public func loadText(_ newText: String) {
         endTypingGroup()
+        setDecorations(DecorationSet())
         storage.replaceAll(with: newText)
         engine.reloaded()
         selections = SelectionSet(.zero)
+        hoveredDecorationRange = nil
         undoManager?.removeAllActions(withTarget: self)
         // Known gap: the query survives but its matches don't. Until the query
         // is set again, later edits patch matches back in only around

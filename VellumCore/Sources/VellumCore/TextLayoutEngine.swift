@@ -86,15 +86,30 @@ final class TextLayoutEngine {
         }
     }
 
-    /// Styled spans of a logical line, given its text. Called only when a row is
-    /// built, so it costs one call per visible line. Decorations don't affect
-    /// wrapping, so a change in what this returns needs only `invalidateDecorations()`.
-    var decorations: ((String) -> [LineDecoration])? {
-        didSet { invalidateCTLineCache() }
+    /// Styled spans of the document. Decorations don't affect wrapping, so
+    /// setting them rebuilds only the cached rows of lines whose spans changed.
+    /// Edits move them through `applyEdit(_:replacing:)`, not this setter.
+    var decorations = DecorationSet() {
+        didSet {
+            let changed = Set(oldValue.spans).symmetricDifference(decorations.spans)
+            for span in changed { invalidateRows(touching: span.range) }
+        }
     }
 
-    /// Rebuilds the cached rows, for when `decorations` would now answer differently.
-    func invalidateDecorations() { invalidateCTLineCache() }
+    /// Drops the cached rows of every line `range` touches.
+    private func invalidateRows(touching range: NSRange) {
+        let first = storage.lineIndex(containing: min(range.location, storage.length))
+        let last = storage.lineIndex(containing: min(range.end, storage.length))
+        let firstVisual = wrap.firstVisualLine(ofLine: first)
+        let endVisual =
+            last + 1 < storage.lineCount
+            ? wrap.firstVisualLine(ofLine: last + 1) : wrap.totalVisualLines
+        for v in firstVisual..<endVisual { ctLineCache.removeValue(forKey: v) }
+        if (first...last).contains(memoTypesetterLine) {
+            memoTypesetterLine = -1
+            memoTypesetter = nil
+        }
+    }
 
     private(set) var lineHeight: CGFloat = 0
     private var ascent: CGFloat = 0
@@ -291,8 +306,11 @@ final class TextLayoutEngine {
 
     // MARK: - Change notification
 
-    /// Re-derives layout for just the lines an edit touched.
-    func applyEdit(_ result: TextStorage.ReplaceResult) {
+    /// Re-derives layout for just the lines an edit touched. `range` is what the
+    /// edit replaced, in the text before it, which moves the decorations along.
+    func applyEdit(_ result: TextStorage.ReplaceResult, replacing range: NSRange) {
+        // Before measuring: measuring memoizes a typesetter that rows reuse.
+        decorations.applyEdit(range, newLength: range.length + result.offsetDelta)
         let rowsBefore = wrap.totalVisualLines
         let firstVisual = wrap.firstVisualLine(ofLine: result.firstLine)
         wrap.spliceLines(
@@ -455,7 +473,7 @@ final class TextLayoutEngine {
         let lineStart = storage.lineStarts[row.logicalLine]
         if wrap.segmentCount(ofLine: row.logicalLine) == 1 {
             let text = storage.substring(row.contentRange)
-            return CTLineCreateWithAttributedString(decorated(text))
+            return CTLineCreateWithAttributedString(decorated(text, at: row.contentRange.location))
         }
         let typesetter = typesetter(forLogicalLine: row.logicalLine)
         return CTTypesetterCreateLine(
@@ -469,23 +487,29 @@ final class TextLayoutEngine {
 
     private func typesetter(forLogicalLine line: Int) -> CTTypesetter {
         if memoTypesetterLine == line, let existing = memoTypesetter { return existing }
-        let text = storage.substring(storage.contentRange(ofLine: line))
-        let created = CTTypesetterCreateWithAttributedString(decorated(text))
+        let content = storage.contentRange(ofLine: line)
+        let text = storage.substring(content)
+        let created = CTTypesetterCreateWithAttributedString(decorated(text, at: content.location))
         memoTypesetterLine = line
         memoTypesetter = created
         return created
     }
 
-    /// A logical line's text with the base attributes and any `decorations`.
-    private func decorated(_ text: String) -> NSAttributedString {
-        guard let spans = decorations?(text), !spans.isEmpty else {
+    /// A logical line's text, starting at document offset `start`, with the base
+    /// attributes and any `decorations`. Where coloured spans overlap, the one
+    /// starting later wins.
+    private func decorated(_ text: String, at start: Int) -> NSAttributedString {
+        let length = (text as NSString).length
+        let line = NSRange(location: start, length: length)
+        let spans = decorations.spans(touching: line)
+        guard !spans.isEmpty else {
             return NSAttributedString(string: text, attributes: attributes)
         }
         let out = NSMutableAttributedString(string: text, attributes: attributes)
-        let whole = NSRange(location: 0, length: out.length)
         for span in spans {
-            let range = NSIntersectionRange(span.range, whole)
+            var range = NSIntersectionRange(span.range, line)
             guard range.length > 0, let color = span.color else { continue }
+            range.location -= start
             out.addAttribute(.foregroundColor, value: color, range: range)
         }
         return out
