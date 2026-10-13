@@ -89,12 +89,20 @@ final class TextLayoutEngine {
     /// Styled spans of the document. Decorations don't affect wrapping, so
     /// setting them rebuilds only the cached rows of lines whose spans changed.
     /// Edits move them through `applyEdit(_:replacing:)`, not this setter.
-    var decorations = DecorationSet() {
-        didSet {
-            let changed = Set(oldValue.spans).symmetricDifference(decorations.spans)
+    var decorations: DecorationSet {
+        get { decorationStore }
+        set {
+            let changed = Set(decorationStore.spans).symmetricDifference(newValue.spans)
+            decorationStore = newValue
             for span in changed { invalidateRows(touching: span.range) }
         }
     }
+
+    /// Where `decorations` lives. `applyEdit` mutates this directly: a mutating
+    /// call through `decorations` would run its setter, which looks up rows
+    /// while the storage has the edit and the wrap table doesn't yet, and with
+    /// more lines than the wrap table knows the row range comes out inverted.
+    private var decorationStore = DecorationSet()
 
     /// Drops the cached rows of every line `range` touches.
     private func invalidateRows(touching range: NSRange) {
@@ -310,7 +318,7 @@ final class TextLayoutEngine {
     /// edit replaced, in the text before it, which moves the decorations along.
     func applyEdit(_ result: TextStorage.ReplaceResult, replacing range: NSRange) {
         // Before measuring: measuring memoizes a typesetter that rows reuse.
-        decorations.applyEdit(range, newLength: range.length + result.offsetDelta)
+        decorationStore.applyEdit(range, newLength: range.length + result.offsetDelta)
         let rowsBefore = wrap.totalVisualLines
         let firstVisual = wrap.firstVisualLine(ofLine: result.firstLine)
         wrap.spliceLines(

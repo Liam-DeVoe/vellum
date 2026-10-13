@@ -245,6 +245,13 @@ struct ExtensionPointTests {
         #expect(editor.decorations.isEmpty)
     }
 
+    @Test @MainActor func insertingLinesBeforeADecorationKeepsItOnItsText() {
+        let editor = LayoutFixture.editor(text: "see [x](y) here")
+        editor.decorations = [TextDecoration(range: NSRange(location: 4, length: 6), isClickable: true)]
+        editor.replaceCharacters(in: NSRange(location: 0, length: 0), with: "a\nb\nc\n")
+        #expect(editor.decorations.map(\.range) == [NSRange(location: 10, length: 6)])
+    }
+
     @Test @MainActor func hoverTrackingOnlyExistsWhileADecorationIsClickable() {
         let context = LayoutFixture.editorInWindow(text: "see [x](y.txt) here")
         let editor = context.editor
