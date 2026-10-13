@@ -99,6 +99,22 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         }
     }
 
+    /// False makes the text read-only to the user. Typing, editing commands, cut,
+    /// paste, undo, redo, drops, and replace do nothing, and no caret is drawn, as
+    /// in a non-editable `NSTextView`. Selecting, copying, and find still work.
+    /// `loadText` and `replaceCharacters` still change the text, for the host.
+    public var isEditable = true {
+        didSet {
+            guard isEditable != oldValue else { return }
+            endTypingGroup()
+            updateCaret()
+            onEditableChange?()
+        }
+    }
+
+    /// Lets `EditorPane` hide the find bar's replace controls.
+    var onEditableChange: (() -> Void)?
+
     /// Fires once after every change to the text.
     public var onChange: (() -> Void)?
 
@@ -380,7 +396,8 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// A cursor with a selection gets no caret, following TextEdit; with several
     /// cursors that rule applies to each one separately.
     private func updateCaret() {
-        let active = window?.isKeyWindow == true && window?.firstResponder === self
+        let active =
+            isEditable && window?.isKeyWindow == true && window?.firstResponder === self
         carets.show(at: active ? visibleCaretRects() : [])
     }
 
@@ -1112,7 +1129,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     public func replaceCurrentMatch(with replacement: String) {
-        guard let current = search.currentMatch else { return }
+        guard isEditable, let current = search.currentMatch else { return }
         replaceCharacters(in: current, with: replacement)
         if let match = search.selectMatch(atOrAfter: caret) { setSelection(match) }
         onSearchUpdate?()
@@ -1120,7 +1137,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     public func replaceAllMatches(with replacement: String) {
         let matches = search.matches
-        guard let first = matches.first, let last = matches.last else { return }
+        guard isEditable, let first = matches.first, let last = matches.last else { return }
 
         // One replacement over the whole affected span. Replacing match by match
         // would re-run layout and the search index once per match.
@@ -1159,6 +1176,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// flag, which a couple of commands need in order to stop rather than run on
     /// while the key is held.
     public func execute(_ command: EditorCommand, isRepeat: Bool = false) {
+        if command.editsText && !isEditable { return }
         switch command {
         case .moveLeft(let ext): moveHorizontal(-1, extending: ext)
         case .moveRight(let ext): moveHorizontal(1, extending: ext)
@@ -1208,6 +1226,11 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
                 super.keyDown(with: event)
                 return
             }
+            // Up the chain, which beeps, like typing into a non-editable NSTextView.
+            if cmd.editsText && !isEditable {
+                super.keyDown(with: event)
+                return
+            }
             execute(cmd, isRepeat: event.isARepeat)
             return
         }
@@ -1217,7 +1240,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     private func tryInsertPrintable(_ event: NSEvent) -> Bool {
-        guard let chars = event.characters, let first = chars.unicodeScalars.first else {
+        guard isEditable, let chars = event.characters, let first = chars.unicodeScalars.first else {
             return false
         }
         let v = first.value
@@ -1378,7 +1401,8 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     private func acceptsDrag(_ sender: NSDraggingInfo) -> Bool {
-        sender.draggingPasteboard.canReadObject(
+        isEditable
+            && sender.draggingPasteboard.canReadObject(
             forClasses: [NSURL.self],
             options: Self.fileURLReadingOptions
         )
@@ -1481,11 +1505,11 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     }
     @objc public func cut(_ sender: Any?) {
         copy(sender)
-        guard hasSelection else { return }
+        guard isEditable, hasSelection else { return }
         editEachCursor { Edit(range: $0.range, replacement: "") }
     }
     @objc public func paste(_ sender: Any?) {
-        guard let str = NSPasteboard.general.string(forType: .string) else { return }
+        guard isEditable, let str = NSPasteboard.general.string(forType: .string) else { return }
         pasteText(str)
     }
 
@@ -1530,10 +1554,12 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         setSelection(NSRange(location: 0, length: textLength))
     }
     @objc public func undo(_ sender: Any?) {
+        guard isEditable else { return }
         endTypingGroup()
         undoManager?.undo()
     }
     @objc public func redo(_ sender: Any?) {
+        guard isEditable else { return }
         endTypingGroup()
         undoManager?.redo()
     }
@@ -1571,9 +1597,11 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     public func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
-        case #selector(copy(_:)), #selector(cut(_:)): return hasSelection
-        case #selector(undo(_:)): return undoManager?.canUndo ?? false
-        case #selector(redo(_:)): return undoManager?.canRedo ?? false
+        case #selector(copy(_:)): return hasSelection
+        case #selector(cut(_:)): return isEditable && hasSelection
+        case #selector(paste(_:)): return isEditable
+        case #selector(undo(_:)): return isEditable && (undoManager?.canUndo ?? false)
+        case #selector(redo(_:)): return isEditable && (undoManager?.canRedo ?? false)
         case #selector(makeTextBigger(_:)): return font.pointSize < maxFontSize
         case #selector(makeTextSmaller(_:)): return font.pointSize > minFontSize
         case #selector(resetFontSize(_:)):

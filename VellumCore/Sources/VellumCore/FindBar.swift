@@ -41,6 +41,15 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
         }
     }
 
+    /// False hides the replace toggle and row, for a read-only editor.
+    var allowsReplace = true {
+        didSet {
+            toggleReplaceButton.isHidden = !allowsReplace
+            if !allowsReplace { isReplaceVisible = false }
+            needsLayout = true
+        }
+    }
+
     private let rowHeight: CGFloat = 32
 
     override init(frame frameRect: NSRect) {
@@ -156,10 +165,10 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
             field: findField,
             trailing: [
                 [(doneButton, 58)],
-                [(toggleReplaceButton, 78)],
+                allowsReplace ? [(toggleReplaceButton, 78)] : [],
                 [(countLabel, 80)],
                 [(nextButton, 24), (prevButton, 24)],
-            ]
+            ].filter { !$0.isEmpty }
         )
         if isReplaceVisible {
             layoutRow(

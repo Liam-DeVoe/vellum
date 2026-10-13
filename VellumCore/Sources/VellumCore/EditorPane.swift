@@ -31,6 +31,11 @@ public final class EditorPane: NSView, FindBarDelegate {
             NSSize(width: scrollView.contentSize.width, height: editor.frame.height)
         )
         editor.onSearchUpdate = { [weak self] in self?.refreshFindCounts() }
+        editor.onEditableChange = { [weak self] in
+            guard let self else { return }
+            self.findBar.allowsReplace = self.editor.isEditable
+            self.layoutContent()
+        }
 
         findBar.isHidden = true
         findBar.delegate = self
@@ -81,7 +86,7 @@ public final class EditorPane: NSView, FindBarDelegate {
 
     private func showFindBar(replace: Bool) {
         isFindBarVisible = true
-        findBar.isReplaceVisible = replace
+        findBar.isReplaceVisible = replace && editor.isEditable
         layoutContent()
         let prefill = editor.hasSelection ? editor.selectedText : nil
         findBar.focusFindField(prefill: prefill)

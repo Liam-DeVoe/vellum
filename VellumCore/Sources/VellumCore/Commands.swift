@@ -48,3 +48,20 @@ public enum EditorCommand: Hashable {
     /// Escape. Throws away every cursor but the one the user started from.
     case collapseCursors
 }
+
+extension EditorCommand {
+    /// Whether the command changes the text, so a read-only editor ignores it.
+    var editsText: Bool {
+        switch self {
+        case .insertNewline, .insertLineBelow, .insertTab, .indentOrInsertTab, .indent,
+            .outdent, .deleteBackward, .deleteForward, .deleteBackwardByWord,
+            .deleteForwardByWord, .deleteToLineStart, .deleteLine:
+            return true
+        case .moveLeft, .moveRight, .moveUp, .moveDown, .moveLeftByWord, .moveRightByWord,
+            .moveToLineStart, .moveToLineEnd, .moveToDocumentStart, .moveToDocumentEnd,
+            .movePageUp, .movePageDown, .findNext, .findPrevious, .addCursorAbove,
+            .addCursorBelow, .collapseCursors:
+            return false
+        }
+    }
+}
