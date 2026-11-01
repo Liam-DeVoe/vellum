@@ -9,7 +9,22 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Every cursor in the document, sorted and merged. `SelectionSet` owns
     /// those invariants; nothing here re-establishes them by hand.
-    private var selections = SelectionSet(.zero) { didSet { onSelectionChange?() } }
+    ///
+    /// No caret sits inside an embedded embed, and no selection ends partway
+    /// into one: whatever is assigned is moved out here, in the direction the
+    /// primary cursor was going.
+    private var selections = SelectionSet(.zero) {
+        didSet {
+            if !engine.embeds.isEmpty {
+                let fixed = avoidingEmbeds(
+                    selections,
+                    forward: selections.primary.head >= oldValue.primary.head
+                )
+                if fixed != selections { selections = fixed }
+            }
+            onSelectionChange?()
+        }
+    }
 
     /// The cursor the single-cursor accessors, scrolling and Escape all refer to.
     private var primary: Selection { selections.primary }
@@ -86,6 +101,252 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             hoveredDecorationRange = nil
             NSCursor.iBeam.set()
         }
+    }
+
+    /// Lines the host draws with views of its own, such as tables. Like
+    /// `decorations`, set them again after every edit, normally from `onChange`.
+    ///
+    /// Ranges must be whole lines and mustn't overlap; ones that don't fit the
+    /// text are dropped. Until they're set again, an edit keeps them with their
+    /// text, and drops any it reaches into, though not their views: those stay
+    /// in place, focus included, until `embeds` no longer lists them. `loadText`
+    /// clears them. See `Embed` for what the editor does with them.
+    public var embeds: [Embed] {
+        get { engine.embeds.all }
+        set { setEmbeds(EmbedSet(newValue, length: storage.length)) }
+    }
+
+    /// The caret moved into an embed from the keyboard: the embed's view, the edge
+    /// it came from, and the caret's x in this view's coordinates for vertical
+    /// moves (nil for horizontal ones). The caret itself stays where it was; the
+    /// host should give the view focus.
+    public var onEnterEmbed: ((NSView, EmbedEdge, CGFloat?) -> Void)?
+
+    /// Hands focus back from an embed's view, placing the caret on the line on
+    /// `edge`'s side of it, at `x` (this view's coordinates) if given. Inserts an
+    /// empty line, as its own undo step, when there is none on that side.
+    public func exitEmbed(_ view: NSView, toward edge: EmbedEdge, x: CGFloat? = nil) {
+        window?.makeFirstResponder(self)
+        guard let index = engine.embeds.index(of: view) else { return }
+        var target = edge == .top ? offset(before: index) : offset(after: index)
+        if target == nil && isEditable {
+            let range = engine.embeds.all[index].range
+            let at = edge == .top ? range.location : range.end
+            replaceCharacters(in: NSRange(location: at, length: 0), with: "\n")
+            // The host has probably set the embeds again from `onChange`.
+            if let again = engine.embeds.index(of: view) {
+                target = edge == .top ? offset(before: again) : offset(after: again)
+            } else {
+                target = edge == .top ? at : at + 1
+            }
+        }
+        guard let target else { return }
+        var caret = Selection.caret(at: target)
+        if let x {
+            let column = x - textInsets.left
+            let (position, affinity) = position(
+                atX: column,
+                inRow: engine.visualIndex(forCharIndex: target)
+            )
+            caret = Selection(
+                anchor: position,
+                head: position,
+                affinity: affinity,
+                preferredX: column
+            )
+        }
+        endTypingGroup()
+        selections = SelectionSet(caret)
+        afterSelectionChange()
+    }
+
+    /// The views installed for `embeds`. Kept apart from the embeds themselves
+    /// because an edit can drop an embed whose view should stay put.
+    private var embedViews: [NSView] = []
+
+    private func setEmbeds(_ set: EmbedSet) {
+        let viewsInPlace =
+            embedViews.count == set.all.count
+            && zip(embedViews, set.all).allSatisfy { $0 === $1.view }
+        guard !viewsInPlace || !set.isIdentical(to: engine.embeds) else { return }
+        let views = set.all.map(\.view)
+        for view in embedViews where !views.contains(where: { $0 === view }) {
+            view.removeFromSuperview()
+        }
+        for view in views where view.superview !== self { addSubview(view) }
+        embedViews = views
+        engine.embeds = set
+        layoutDidChange()
+        let fixed = avoidingEmbeds(selections, forward: true)
+        if fixed != selections { selections = fixed }
+    }
+
+    /// Puts each embed's view over its lines, across the full width.
+    private func layoutEmbedViews() {
+        for embed in engine.embeds.all {
+            let range = embed.range
+            let firstLine = storage.lineIndex(containing: range.location)
+            let lastLine = storage.lineIndex(containing: max(range.location, range.end - 1))
+            let top = engine.visualLine(at: engine.visualIndex(forCharIndex: range.location)).topY
+            let frame = NSRect(
+                x: 0,
+                y: top,
+                width: bounds.width,
+                height: CGFloat(lastLine - firstLine + 1) * engine.lineHeight
+            )
+            if embed.view.frame != frame { embed.view.frame = frame }
+        }
+    }
+
+    /// True while focus is in one of the embeds' views.
+    private var embedHasFocus: Bool { focusedEmbedIndex != nil }
+
+    private var focusedEmbedIndex: Int? {
+        guard !engine.embeds.isEmpty, let responder = window?.firstResponder as? NSView,
+            responder !== self
+        else { return nil }
+        return engine.embeds.all.firstIndex { responder.isDescendant(of: $0.view) }
+    }
+
+    private func isTerminator(_ unit: UInt16) -> Bool { unit == 0x0A || unit == 0x0D }
+
+    private func endsInTerminator(_ range: NSRange) -> Bool {
+        range.length > 0 && isTerminator(storage.character(at: range.end - 1))
+    }
+
+    /// The embed a caret at `offset` would be drawn inside: one whose range
+    /// holds it, or whose last line it ends when there's no terminator after.
+    private func embedIndex(trapping offset: Int) -> Int? {
+        let set = engine.embeds
+        guard !set.isEmpty else { return nil }
+        if let i = set.index(containing: offset) { return i }
+        if offset > 0, let i = set.index(containing: offset - 1), set.all[i].range.end == offset,
+            !endsInTerminator(set.all[i].range)
+        {
+            return i
+        }
+        return nil
+    }
+
+    /// Where a caret just above embed `index` goes: the end of the line before
+    /// it, past any embeds in the way. Nil at the top of the document.
+    private func offset(before index: Int) -> Int? {
+        var i = index
+        while true {
+            let location = engine.embeds.all[i].range.location
+            guard location > 0 else { return nil }
+            let p = storage.contentRange(ofLine: storage.lineIndex(containing: location - 1)).end
+            guard let j = embedIndex(trapping: p), j < i else { return p }
+            i = j
+        }
+    }
+
+    /// Where a caret just below embed `index` goes: the start of the line after
+    /// it, past any embeds in the way. Nil when no line follows.
+    private func offset(after index: Int) -> Int? {
+        var i = index
+        while true {
+            let range = engine.embeds.all[i].range
+            let p: Int
+            if endsInTerminator(range) {
+                p = range.end
+            } else if range.end < storage.length, isTerminator(storage.character(at: range.end)) {
+                p = storage.lineRange(storage.lineIndex(containing: range.end)).end
+            } else {
+                return nil
+            }
+            guard let j = embedIndex(trapping: p), j > i else { return p }
+            i = j
+        }
+    }
+
+    /// `offset`, or the nearest place beside the embed it's inside.
+    private func legalCaretOffset(_ position: Int, forward: Bool = true) -> Int {
+        guard let i = embedIndex(trapping: position) else { return position }
+        let after = offset(after: i)
+        let before = offset(before: i)
+        return (forward ? after ?? before : before ?? after) ?? position
+    }
+
+    /// Every cursor moved out of the embeds: carets to beside them, and
+    /// selections grown to take in the whole of any embed they reach into.
+    /// `forward` is the direction the cursors were moving.
+    private func avoidingEmbeds(_ set: SelectionSet, forward: Bool) -> SelectionSet {
+        guard !engine.embeds.isEmpty else { return set }
+        let fixed = set.all.map { avoidingEmbeds($0, forward: forward) }
+        guard fixed != set.all else { return set }
+        return SelectionSet(fixed, primary: set.primaryIndex)
+    }
+
+    private func avoidingEmbeds(_ cursor: Selection, forward: Bool) -> Selection {
+        var out = cursor
+        if !cursor.isCaret {
+            let embeds = engine.embeds
+            // The head moves with the user, in the direction they're going.
+            if let i = embeds.index(containing: out.head), embeds.all[i].range.location < out.head {
+                out.head = forward ? embeds.all[i].range.end : embeds.all[i].range.location
+            }
+            // A selection ending right before an embed would let typing join text
+            // onto the embed's first line, so it takes in the embed or stops
+            // short of the line break before it.
+            if out.head > out.anchor, let i = embeds.index(containing: out.head),
+                embeds.all[i].range.location == out.head, out.head > 0
+            {
+                if forward {
+                    var j = i
+                    while j + 1 < embeds.all.count,
+                        embeds.all[j + 1].range.location == embeds.all[j].range.end
+                    {
+                        j += 1
+                    }
+                    out.head = embeds.all[j].range.end
+                } else {
+                    out.head = max(out.anchor, offset(before: i) ?? out.anchor)
+                }
+            }
+            // The anchor only ever grows the selection.
+            if let i = embeds.index(containing: out.anchor),
+                embeds.all[i].range.location < out.anchor
+            {
+                out.anchor =
+                    out.anchor < out.head ? embeds.all[i].range.location : embeds.all[i].range.end
+            }
+            if !out.isCaret { return out }
+        }
+        guard embedIndex(trapping: out.head) != nil else { return out }
+        let target = legalCaretOffset(out.head, forward: forward)
+        out.anchor = target
+        out.head = target
+        out.affinity = .downstream
+        return out
+    }
+
+    /// The embeds `range` reaches into, counting the line break before each
+    /// embed as part of it: deleting that would join a line onto the embed.
+    private func embedsTouched(by range: NSRange) -> [NSRange] {
+        let embeds = engine.embeds
+        guard !embeds.isEmpty, range.length > 0 else { return [] }
+        var i = max(0, embeds.firstIndex(startingAtOrAfter: range.location) - 1)
+        var touched: [NSRange] = []
+        while i < embeds.all.count {
+            let embed = embeds.all[i].range
+            let zoneStart = embed.location > 0 ? embed.location - 1 : embed.location
+            if zoneStart >= range.end { break }
+            if embed.end > range.location { touched.append(embed) }
+            i += 1
+        }
+        return touched
+    }
+
+    /// `range` grown to cover every embed it reaches into.
+    private func coveringEmbeds(_ range: NSRange) -> NSRange {
+        var lo = range.location
+        var hi = range.end
+        for embed in embedsTouched(by: range) {
+            lo = min(lo, embed.location)
+            hi = max(hi, embed.end)
+        }
+        return NSRange(location: lo, length: hi - lo)
     }
 
     /// Extra space added to every row, split evenly above and below the text.
@@ -167,6 +428,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     private func layoutDidChange() {
         invalidateIntrinsicContentSize()
         syncFrameHeight()
+        layoutEmbedViews()
         needsDisplay = true
     }
 
@@ -319,7 +581,9 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     private func charIndexUnder(_ point: CGPoint) -> Int? {
         guard engine.visualLineCount > 0 else { return nil }
         let row = engine.visualLine(at: engine.visualIndex(forY: point.y))
-        guard point.y >= row.topY, point.y < row.topY + row.height else { return nil }
+        guard point.y >= row.topY, point.y < row.topY + row.height,
+            !engine.isEmbedLine(row.logicalLine)
+        else { return nil }
         let x = point.x - textInsets.left
         guard x >= 0, x < engine.width(ofRow: row) else { return nil }
         // The nearest caret position is the character's start or end, whichever
@@ -350,6 +614,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             needsDisplay = true
         }
         syncFrameHeight()
+        if widthChanged { layoutEmbedViews() }
     }
 
     // MARK: - Public accessors
@@ -441,12 +706,31 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         let rows = engine.visualRange(intersecting: dirtyRect)
         guard !rows.isEmpty else { return }
 
+        // Rows under an embed's view show the view instead of text. A selection
+        // still shows through it, except while the embed has focus, when it's
+        // the embed's own selection that matters.
+        var embedRows: Set<Int> = []
+        var focusedRows: Set<Int> = []
+        if !engine.embeds.isEmpty {
+            for v in rows where engine.isEmbedLine(engine.visualLine(at: v).logicalLine) {
+                embedRows.insert(v)
+            }
+            if let focused = focusedEmbedIndex {
+                let range = engine.embeds.all[focused].range
+                let first = engine.visualIndex(forCharIndex: range.location)
+                let last = engine.visualIndex(forCharIndex: max(range.location, range.end - 1))
+                focusedRows = embedRows.filter { $0 >= first && $0 <= last }
+            }
+        }
+
         if !search.matches.isEmpty {
             for i in search.indices(intersecting: charSpan(ofRows: rows)) {
                 let color: NSColor =
                     (i == search.currentIndex) ? theme.currentFindMatch : theme.findMatch
                 color.setFill()
-                for rect in rowRects(for: search.matches[i], rows: rows) { rect.fill() }
+                for rect in rowRects(for: search.matches[i], rows: rows, skipping: embedRows) {
+                    rect.fill()
+                }
             }
         }
 
@@ -458,13 +742,19 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             // the fill stays proportional to the rect being painted rather than
             // to the number of cursors in the document.
             for i in selections.indices(intersecting: charSpan(ofRows: rows)) {
-                for rect in rowRects(for: selections.all[i].range, rows: rows) { rect.fill() }
+                for rect in rowRects(
+                    for: selections.all[i].range,
+                    rows: rows,
+                    skipping: focusedRows
+                ) {
+                    rect.fill()
+                }
             }
         }
 
         ctx.saveGState()
         ctx.textMatrix = .identity
-        for v in rows {
+        for v in rows where !embedRows.contains(v) {
             let row = engine.visualLine(at: v)
             ctx.saveGState()
             ctx.translateBy(x: textInsets.left, y: row.baselineY)
@@ -475,13 +765,13 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         }
         ctx.restoreGState()
 
-        drawHoverUnderline(rows: rows)
+        drawHoverUnderline(rows: rows, skipping: embedRows)
         updateCaret()
     }
 
     /// Underlines `hoveredDecorationRange`, each stretch in the colour its text is
     /// drawn in, the way an underlined link looks in a browser.
-    private func drawHoverUnderline(rows: Range<Int>) {
+    private func drawHoverUnderline(rows: Range<Int>, skipping hidden: Set<Int> = []) {
         guard let range = hoveredDecorationRange else { return }
         let colored = engine.decorations.spans(touching: range).filter { $0.color != nil }
         var cuts: Set<Int> = [range.location, range.end]
@@ -496,17 +786,22 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             // Spans starting later paint over earlier ones, as in the text.
             let color = colored.last { $0.range.location <= start && start < $0.range.end }?.color
             (color ?? theme.text).setFill()
-            for rect in underlineRects(for: NSRange(location: start, length: end - start), rows: rows) {
+            let span = NSRange(location: start, length: end - start)
+            for rect in underlineRects(for: span, rows: rows, skipping: hidden) {
                 rect.fill()
             }
         }
     }
 
     /// One underline per row `range` covers, under the glyphs only.
-    private func underlineRects(for range: NSRange, rows: Range<Int>) -> [CGRect] {
+    private func underlineRects(
+        for range: NSRange,
+        rows: Range<Int>,
+        skipping hidden: Set<Int> = []
+    ) -> [CGRect] {
         let thickness = max(1, font.underlineThickness)
         var rects: [CGRect] = []
-        for v in rows {
+        for v in rows where !hidden.contains(v) {
             let row = engine.visualLine(at: v)
             let start = max(range.location, row.range.location)
             let end = min(range.end, row.contentEnd)
@@ -554,13 +849,15 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         )
     }
 
-    /// Fill rectangles for `range`, restricted to the rows being painted.
-    func rowRects(for range: NSRange, rows: Range<Int>) -> [CGRect] {
+    /// Fill rectangles for `range`, restricted to the rows being painted and
+    /// leaving out the rows in `hidden`.
+    func rowRects(for range: NSRange, rows: Range<Int>, skipping hidden: Set<Int> = []) -> [CGRect]
+    {
         guard range.length > 0 else { return [] }
         let start = range.location
         let end = range.end
         var rects: [CGRect] = []
-        for v in rows {
+        for v in rows where !hidden.contains(v) {
             let row = engine.visualLine(at: v)
             let rowStart = row.range.location
             let rowEnd = row.range.end
@@ -705,10 +1002,20 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         // Ended here rather than left to `replaceCharacters`, which returns
         // early when no cursor has anything to delete.
         endTypingGroup()
+        // A lone caret's first delete into an embed selects it, the way a pasted
+        // image goes in Notes; the next one deletes it. Several cursors take the
+        // whole embed at once.
+        if !engine.embeds.isEmpty, !selections.isMultiple, primary.isCaret,
+            let range = rangeAtCaret(primary), let embed = embedsTouched(by: range).first,
+            !(range.location <= embed.location && range.end >= embed.end)
+        {
+            setSelection(embed)
+            return
+        }
         editEachCursor { cursor in
             guard cursor.isCaret else { return Edit(range: cursor.range, replacement: "") }
             guard let range = rangeAtCaret(cursor) else { return .noOp(at: cursor.head) }
-            return Edit(range: range, replacement: "")
+            return Edit(range: coveringEmbeds(range), replacement: "")
         }
     }
 
@@ -823,8 +1130,22 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// merge, which is what `SelectionSet` does on the way back in.
     private func moveCursors(_ transform: (Selection) -> Selection) {
         endTypingGroup()
-        selections = selections.mapped(transform)
+        let moved = selections.mapped(transform)
+        if enterEmbed(from: selections, to: moved) { return }
+        selections = moved
         afterSelectionChange()
+    }
+
+    /// A lone caret moving into an embed hands it to the host instead of moving.
+    /// Returns whether it did.
+    private func enterEmbed(from old: SelectionSet, to new: SelectionSet) -> Bool {
+        guard let onEnterEmbed, !old.isMultiple, !new.isMultiple, new.primary.isCaret,
+            let i = embedIndex(trapping: new.primary.head)
+        else { return false }
+        let forward = new.primary.head >= old.primary.head
+        let x = new.primary.preferredX.map { $0 + textInsets.left }
+        onEnterEmbed(engine.embeds.all[i].view, forward ? .top : .bottom, x)
+        return true
     }
 
     private func afterSelectionChange() {
@@ -1002,7 +1323,10 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     private func scrollCaretIntoView() { scrollCursorIntoView(primary) }
 
     private func scrollCursorIntoView(_ cursor: Selection) {
-        guard let rect = caretRect(atCharIndex: cursor.head, affinity: cursor.affinity) else {
+        // Focus in an embed means the user is looking at the embed, not the caret.
+        guard !embedHasFocus,
+            let rect = caretRect(atCharIndex: cursor.head, affinity: cursor.affinity)
+        else {
             return
         }
         let padded = CGRect(
@@ -1240,7 +1564,8 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     }
 
     private func tryInsertPrintable(_ event: NSEvent) -> Bool {
-        guard isEditable, let chars = event.characters, let first = chars.unicodeScalars.first else {
+        guard isEditable, let chars = event.characters, let first = chars.unicodeScalars.first
+        else {
             return false
         }
         let v = first.value
@@ -1268,7 +1593,8 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         let pt = convert(event.locationInWindow, from: nil)
         let (idx, aff) = charIndexAndAffinity(at: pt)
 
-        if let onDecorationClick, let range = clickableRange(at: pt, modifiers: event.modifierFlags) {
+        if let onDecorationClick, let range = clickableRange(at: pt, modifiers: event.modifierFlags)
+        {
             onDecorationClick(range)
             return
         }
@@ -1374,7 +1700,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             return []
         }
         let (index, affinity) = charIndexAndAffinity(at: dropPoint(sender))
-        showDropCaret(at: index, affinity: affinity)
+        showDropCaret(at: legalCaretOffset(index), affinity: affinity)
         return .copy
     }
 
@@ -1390,7 +1716,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         carets.hideDropCaret()
         guard let text = Self.droppedPathText(from: sender.draggingPasteboard) else { return false }
         window?.makeFirstResponder(self)
-        insertDroppedText(text, at: charIndexAndAffinity(at: dropPoint(sender)).0)
+        insertDroppedText(text, at: legalCaretOffset(charIndexAndAffinity(at: dropPoint(sender)).0))
         return true
     }
 
@@ -1403,9 +1729,9 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     private func acceptsDrag(_ sender: NSDraggingInfo) -> Bool {
         isEditable
             && sender.draggingPasteboard.canReadObject(
-            forClasses: [NSURL.self],
-            options: Self.fileURLReadingOptions
-        )
+                forClasses: [NSURL.self],
+                options: Self.fileURLReadingOptions
+            )
     }
 
     private func dropPoint(_ sender: NSDraggingInfo) -> CGPoint {
@@ -1483,6 +1809,9 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     public func loadText(_ newText: String) {
         endTypingGroup()
         setDecorations(DecorationSet())
+        for view in embedViews { view.removeFromSuperview() }
+        embedViews = []
+        engine.embeds = EmbedSet()
         storage.replaceAll(with: newText)
         engine.reloaded()
         selections = SelectionSet(.zero)

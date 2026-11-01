@@ -104,6 +104,34 @@ final class TextLayoutEngine {
     /// more lines than the wrap table knows the row range comes out inverted.
     private var decorationStore = DecorationSet()
 
+    /// Lines the host draws itself. Their lines never soft-wrap, so an embed's
+    /// rows are its lines. Edits move them through `applyEdit(_:replacing:)`.
+    var embeds: EmbedSet {
+        get { embedStore }
+        set {
+            let changed = Set(embedStore.ranges).symmetricDifference(newValue.ranges)
+            embedStore = newValue
+            guard !changed.isEmpty else { return }
+            for range in changed { remeasureLines(touching: range) }
+            invalidateCTLineCache()
+        }
+    }
+
+    /// Where `embeds` lives, for the same reason as `decorationStore`.
+    private var embedStore = EmbedSet()
+
+    /// Whether `line` starts inside an embed.
+    func isEmbedLine(_ line: Int) -> Bool {
+        !embedStore.isEmpty && embedStore.index(containing: storage.lineStarts[line]) != nil
+    }
+
+    private func remeasureLines(touching range: NSRange) {
+        let length = storage.length
+        let first = storage.lineIndex(containing: min(range.location, length))
+        let last = storage.lineIndex(containing: min(max(range.location, range.end - 1), length))
+        for line in first...max(first, last) { measure(line: line) }
+    }
+
     /// Drops the cached rows of every line `range` touches.
     private func invalidateRows(touching range: NSRange) {
         let first = storage.lineIndex(containing: min(range.location, storage.length))
@@ -319,6 +347,7 @@ final class TextLayoutEngine {
     func applyEdit(_ result: TextStorage.ReplaceResult, replacing range: NSRange) {
         // Before measuring: measuring memoizes a typesetter that rows reuse.
         decorationStore.applyEdit(range, newLength: range.length + result.offsetDelta)
+        embedStore.applyEdit(range, newLength: range.length + result.offsetDelta)
         let rowsBefore = wrap.totalVisualLines
         let firstVisual = wrap.firstVisualLine(ofLine: result.firstLine)
         wrap.spliceLines(
@@ -375,7 +404,7 @@ final class TextLayoutEngine {
     private func measure(line: Int) {
         guard wrapWidth > 0 else { return }
         let content = storage.contentRange(ofLine: line)
-        guard content.length > 0 else {
+        guard content.length > 0, !isEmbedLine(line) else {
             wrap.setSegments(ofLine: line, relativeStarts: [])
             return
         }
