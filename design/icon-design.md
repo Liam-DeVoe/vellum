@@ -1,22 +1,38 @@
 # vellum app icon — design appendix
 
 Everything you'd need to pick up and iterate on the dock/app icon later. The icon
-is **generated**, not hand-drawn: `make-icon.py` emits `vellum-icon.svg`, which is
-rendered to the 10 PNGs in the asset catalog.
+is **generated**, not hand-drawn: `make-icon.py` emits `vellum-icon.svg` and a full-tile
+version, which is rendered into the Icon Composer document `vellum/AppIcon.icon`.
 
 ---
 
 ## TL;DR / quick start
 
 - **Source of truth:** [`make-icon.py`](make-icon.py) (in this `design/` folder). All tunables are constants at the top.
-- **Master art:** [`vellum-icon.svg`](vellum-icon.svg) (generated; don't hand-edit — re-run the script).
-- **Regenerate + install all sizes:** `bash design/render-icons.sh`
-- **See it live:** `just clean && just build` (asset-catalog icons usually need a clean build; `killall Dock` if the old one lingers).
-- **Revert:** the previous icon is committed in git — `‌git restore --source=HEAD -- vellum/Assets.xcassets/AppIcon.appiconset/`.
+- **Master art:** [`vellum-icon.svg`](vellum-icon.svg), the floating page and quill. Generated; don't hand-edit.
+- **What the app ships:** [`vellum-icon-tile.svg`](vellum-icon-tile.svg), the same art made to fill the macOS 26 tile (see "The full-tile version"), rendered into the Icon Composer document `vellum/AppIcon.icon`.
+- **Regenerate:** `bash design/render-icon.sh`
+- **See it live:** `just clean && just build` (`killall Dock` if the old one lingers).
 
-To tweak: edit a constant in `make-icon.py`, run `bash design/render-icons.sh`, rebuild.
+To tweak: edit a constant in `make-icon.py`, run `bash design/render-icon.sh`, rebuild.
 
----
+## The full-tile version (what the app ships)
+
+macOS 26 and later expect an icon to fill the rounded-square tile. The floating page with an overhanging quill doesn't, so macOS shrank it onto a gray tile. (TextEdit's own icon dropped its pen at the same time.) `vellum-icon-tile.svg` is the same art adjusted only as much as the tile requires:
+
+- The page is scaled up by 1024/824 to fill the tile. Rules, margin line, vignette and the faint border scale with it. macOS masks the corners.
+- The quill keeps its look and diagonal (`QUILL_ANGLE`), scaled down (`QUILL_SCALE` = 0.86) so it fits inside the tile.
+- The page's floating shadow is gone, because the page no longer floats. The quill keeps its contact shadow.
+
+`render-icon.sh` renders it to a 1024px PNG and makes that the only layer of `vellum/AppIcon.icon`. It's a PNG because Icon Composer ignores SVG filters, and the quill's shadow is one. Glass, specular highlights and translucency are off in `icon.json`, so the system shows the art as drawn. Xcode generates every size from the document at build time, including PNGs for older macOS.
+
+To preview without building (`--rendition` also takes `Dark`, `TintedLight`, `TintedDark`):
+
+```bash
+"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" \
+  vellum/AppIcon.icon --export-image --output-file /tmp/vellum.png \
+  --platform macOS --rendition Default --width 512 --height 512 --scale 1
+```
 
 ## Concept
 
@@ -106,49 +122,22 @@ Refs: [Figma — Desperately seeking squircles](https://www.figma.com/blog/despe
 
 ## How it's built / how to regenerate
 
-1. `python3 design/make-icon.py` → writes `design/vellum-icon.svg` (1024 viewBox).
-2. Render that SVG to PNGs and install them. `design/render-icons.sh` does the whole thing:
-   generate → render 7 unique pixel sizes with headless Chrome → copy into the asset catalog.
+`bash design/render-icon.sh` runs `make-icon.py` (writes both SVGs), renders `vellum-icon-tile.svg` with headless Chrome, and writes `vellum/AppIcon.icon`. The project's `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon` picks the document up by name.
 
-We render with **headless Chrome** (not `rsvg-convert`) because it reproduces the browser
-preview exactly, including `feDropShadow` and gradients. `rsvg-convert` and ImageMagick
-(`magick`) are also installed if you prefer.
-
-### Asset-catalog filename ↔ pixel size
-The set (`vellum/Assets.xcassets/AppIcon.appiconset/`) needs these; several share a pixel size:
-
-| pixel size | files |
-|---|---|
-| 16  | `icon_16x16.png` |
-| 32  | `icon_16x16@2x.png`, `icon_32x32.png` |
-| 64  | `icon_32x32@2x.png` |
-| 128 | `icon_128x128.png` |
-| 256 | `icon_128x128@2x.png`, `icon_256x256.png` |
-| 512 | `icon_256x256@2x.png`, `icon_512x512.png` |
-| 1024| `icon_512x512@2x.png` |
-
-The project sets `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`; Xcode compiles these PNGs
-into `Assets.car` at build time. **No `.icns` is needed** (there's no `CFBundleIconFile`);
-an `.icns` would only matter for a DMG volume icon or non-asset-catalog use.
-
----
+We render with **headless Chrome** (not `rsvg-convert`) because it reproduces the browser preview exactly, including `feDropShadow` and gradients.
 
 ## Gotchas (things that wasted time — read before re-running)
 
 - **Headless Chrome writes the screenshot, then hangs.** A foreground `chrome --screenshot`
   never returns → the command times out. Fix: launch each render **in the background and
-  `kill` it** after a few seconds (the PNG is already written). `render-icons.sh` does this.
+  `kill` it** once the PNG exists. `render-icon.sh` does this.
 - **Chrome needs `--user-data-dir`** (a fresh temp profile per invocation) or the
   singleton-profile lock makes parallel/headless runs flaky and produce no output.
-- **Transparency:** pass `--default-background-color=00000000`, and `--force-device-scale-factor=1`
-  so window-size pixels == output pixels.
-- **`cp` is aliased to `cp -i`** (interactive) in this shell — it will silently *skip*
-  overwriting the existing PNGs and you'll think it worked. Use **`/bin/cp -f`**.
 - **Dock/Finder icon cache:** a fresh build sometimes still shows the old icon. `just clean &&
   just build`, then `killall Dock` (and `killall Finder`) if needed.
 - **Small sizes (16/32px):** the ivory-on-cream feather is low contrast and the rules vanish —
   it's mostly a silhouette down there. Inherent to the warm palette; only outline/line darkness
-  helps a little. If it ever matters, hand-tune just the 16/32 renders.
+  helps a little. If it ever matters, it would need its own small-size art, since Xcode now generates the 16/32 renders from the one 1024px layer.
 
 ---
 
@@ -219,7 +208,7 @@ So nobody re-litigates settled choices:
 |---|---|
 | `design/make-icon.py` | the generator — edit constants here, then re-render |
 | `design/vellum-icon.svg` | generated master art (1024) |
-| `design/render-icons.sh` | regenerate + render + install all sizes |
+| `design/vellum-icon-tile.svg` | generated full-tile version, which the app ships |
+| `design/render-icon.sh` | regenerate, render, and write `vellum/AppIcon.icon` |
 | `design/mockups/` | historical exploration HTML boards (open in a browser) |
-| `vellum/Assets.xcassets/AppIcon.appiconset/` | the 10 installed PNGs (the actual app icon) |
-| *(revert)* | previous icon: `git restore --source=HEAD -- vellum/Assets.xcassets/AppIcon.appiconset/` |
+| `vellum/AppIcon.icon` | the Icon Composer document (the actual app icon) |
