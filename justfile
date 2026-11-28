@@ -18,7 +18,7 @@ lsregister     := "/System/Library/Frameworks/CoreServices.framework/Frameworks/
 # `.release` id (see pbxproj) so a bare `just build --config release` can never
 # collide with /Applications for file associations; deploy overrides it back to
 # this canonical id so the installed copy is the sole owner of the association.
-production_id   := "playground.vellum"
+production_id   := "tybug.vellum"
 
 # Debug build, output filtered to errors/warnings. `--config release` builds Release; `--verbose` shows the full xcodebuild log.
 build *args:
@@ -53,7 +53,7 @@ test:
     {{slot}} '{{xcb}} -destination "platform=macOS" test'
 
 # Runs against a Release build — Debug numbers are dominated by -Onone
-# overhead. ENABLE_TESTABILITY keeps `@testable import vellum` working under
+# overhead. ENABLE_TESTABILITY keeps `@testable import VellumCore` working under
 # Release. No checked-in baselines; compare against a previous run.
 # Whole-workload CPU numbers (typing burst, scrolling, find-as-you-type).
 perf:
@@ -80,7 +80,7 @@ lint-full: lint
 
 # Rewrite sources in place with swift-format.
 format:
-    swift-format format --in-place --recursive vellum
+    swift-format format --in-place --recursive vellum VellumCore/Sources
 
 # Open the project in Xcode.
 xcode:

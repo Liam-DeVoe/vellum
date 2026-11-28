@@ -143,7 +143,7 @@ We render with **headless Chrome** (not `rsvg-convert`) because it reproduces th
 
 ## Verification recipes (how the layout was measured against TextEdit)
 
-All on the 1024px file (`icon_512x512@2x.png`). `TE` = `icon-backup-textedit/icon_512x512@2x.png`.
+Run each on a 1024px render of the icon being measured, here called `icon.png`.
 
 ```bash
 # content bounding box (opaque pixels) as WxH+X+Y:
