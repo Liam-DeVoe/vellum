@@ -47,6 +47,63 @@ public enum PasteboardImage {
         return []
     }
 
+    // MARK: - Promised files
+
+    /// Whether a drag promises image files it hasn't written yet, as a drag of
+    /// the floating screenshot thumbnail or out of Photos does.
+    public static func promisesImages(_ pasteboard: NSPasteboard) -> Bool {
+        !imagePromises(on: pasteboard).isEmpty
+    }
+
+    /// Has the promised image files written, reads them, and calls `completion`
+    /// on the main queue with those AppKit can show. The files go to a temporary
+    /// folder that's removed afterwards.
+    public static func receivePromisedImages(
+        from pasteboard: NSPasteboard,
+        completion: @escaping ([File]) -> Void
+    ) {
+        let receivers = imagePromises(on: pasteboard)
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vellum-drop-" + UUID().uuidString)
+        guard !receivers.isEmpty,
+            (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true))
+                != nil
+        else {
+            completion([])
+            return
+        }
+        let group = DispatchGroup()
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        var urls: [URL] = []
+        for receiver in receivers {
+            for _ in receiver.fileTypes { group.enter() }
+            // Called once per promised file, on `queue`, which runs one at a time.
+            receiver.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: queue) {
+                url,
+                error in
+                if error == nil { urls.append(url) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            let files = urls.compactMap(file(at:))
+            try? FileManager.default.removeItem(at: folder)
+            completion(files)
+        }
+    }
+
+    /// The promises on `pasteboard` whose files are all images.
+    private static func imagePromises(on pasteboard: NSPasteboard) -> [NSFilePromiseReceiver] {
+        let receivers =
+            pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil)
+            as? [NSFilePromiseReceiver] ?? []
+        return receivers.filter { receiver in
+            !receiver.fileTypes.isEmpty
+                && receiver.fileTypes.allSatisfy { UTType($0)?.conforms(to: .image) == true }
+        }
+    }
+
     /// Formats saved exactly as they arrive. Anything else is converted to PNG.
     private static let passthroughTypes: [(NSPasteboard.PasteboardType, String)] = [
         (.png, "png"),

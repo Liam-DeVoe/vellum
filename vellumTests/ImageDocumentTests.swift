@@ -155,6 +155,79 @@ struct ImageDocumentTests {
         #expect(lines.names == ["b.png", "a.png"])
     }
 
+    // MARK: - Drops
+
+    @Test func droppedImagesGoBetweenLines() throws {
+        let (context, lines) = try tracked("one\ntwo")
+        let editor = context.editor
+        // In the middle of a line: after that line.
+        editor.dropImageLines(["a.png"], at: 1)
+        #expect(editor.text == "one\n![](a.png)\ntwo")
+        // At the start of a line: before it.
+        editor.dropImageLines(["b.png"], at: 0)
+        #expect(editor.text == "![](b.png)\none\n![](a.png)\ntwo")
+        #expect(lines.names == ["b.png", "a.png"])
+    }
+
+    @Test func aDropAfterTheLastLineStartsANewOne() throws {
+        let (context, lines) = try tracked("one")
+        context.editor.dropImageLines(["a.png"], at: 3)
+        #expect(context.editor.text == "one\n![](a.png)\n")
+        #expect(lines.names == ["a.png"])
+    }
+
+    @Test func draggingAnImageWithinItsEditorMovesItsLine() throws {
+        let (context, lines) = try tracked("one\n![](a.png)\ntwo\nthree")
+        let editor = context.editor
+        let view = try #require(editor.embeds.first?.view as? ImageEmbedView)
+        let drag = pasteboard { $0.setString(view.dragID, forType: ImageEmbedView.dragType) }
+
+        // Onto "three": after that line, which is the last.
+        #expect(lines.moveImage(from: drag, to: 21))
+        #expect(editor.text == "one\ntwo\nthree\n![](a.png)\n")
+        #expect(lines.names == ["a.png"])
+        #expect(editor.embeds.count == 1)
+
+        // Back to the top.
+        let again = try #require(editor.embeds.first?.view as? ImageEmbedView)
+        let back = pasteboard { $0.setString(again.dragID, forType: ImageEmbedView.dragType) }
+        #expect(lines.moveImage(from: back, to: 0))
+        #expect(editor.text == "![](a.png)\none\ntwo\nthree\n")
+    }
+
+    @Test func droppingAnImageWhereItAlreadyIsChangesNothing() throws {
+        let text = "one\n![](a.png)\ntwo"
+        let (context, lines) = try tracked(text)
+        let view = try #require(context.editor.embeds.first?.view as? ImageEmbedView)
+        let drag = pasteboard { $0.setString(view.dragID, forType: ImageEmbedView.dragType) }
+        // The start of "two" is right after the image, and "one" right before it.
+        #expect(lines.moveImage(from: drag, to: 15))
+        #expect(lines.moveImage(from: drag, to: 2))
+        #expect(context.editor.text == text)
+
+        let other = pasteboard { $0.setString("someone else", forType: ImageEmbedView.dragType) }
+        #expect(!lines.moveImage(from: other, to: 0))
+    }
+
+    @Test func imageDataCanOnlyBeDroppedWhereAHostTakesIt() throws {
+        let data = try png()
+        let context = LayoutFixture.editorInWindow(text: "one")
+        let pb = pasteboard { $0.setData(data, forType: .png) }
+        let info = StubDraggingInfo(pasteboard: pb, location: .zero)
+        #expect(context.editor.draggingEntered(info) == [])
+        #expect(!context.editor.performDragOperation(info))
+
+        var drops = 0
+        context.editor.dropInterceptor = { _, _ in
+            drops += 1
+            return true
+        }
+        #expect(context.editor.draggingEntered(info) == .copy)
+        #expect(context.editor.performDragOperation(info))
+        #expect(drops == 1)
+        #expect(context.editor.text == "one")
+    }
+
     // MARK: - Documents
 
     @Test func aDroppedImageIsSavedInTheFileAndShownWhenReopened() throws {

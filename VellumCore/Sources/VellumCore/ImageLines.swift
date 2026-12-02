@@ -40,6 +40,20 @@ public final class ImageLines: NSObject {
         )
     }
 
+    /// If `pasteboard` holds one of this editor's own images being dragged, moves
+    /// its line for a drop at `index` and returns true. Call it first from
+    /// `EditorView.dropInterceptor`.
+    public func moveImage(from pasteboard: NSPasteboard, to index: Int) -> Bool {
+        guard let i = entries.firstIndex(where: { $0.view.isSource(of: pasteboard) }) else {
+            return false
+        }
+        let embeds = editor.embeds
+        if let embed = embeds.first(where: { $0.view === entries[i].view }) {
+            editor.dropImageLines([entries[i].name], at: index, moving: embed.range)
+        }
+        return true
+    }
+
     /// The names of the images the text shows now, in order. Repeats if an image
     /// is shown twice.
     public var names: [String] { entries.map(\.name) }

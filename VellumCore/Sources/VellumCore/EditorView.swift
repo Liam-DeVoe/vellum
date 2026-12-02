@@ -129,9 +129,43 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// inserts nothing. Only called while the editor is editable.
     public var pasteInterceptor: ((NSPasteboard) -> Bool)?
 
-    /// Sees a drop of file URLs before the editor inserts their paths: the
+    /// Sees a drop before the editor inserts dropped files' paths: the
     /// pasteboard, and the offset the drop caret was at. Return true to take it.
+    ///
+    /// While this is set the editor also accepts drags of image data, promised
+    /// files, and images from an `ImageEmbedView`. Without it only files can be
+    /// dropped. A drop of those that the interceptor turns down does nothing.
     public var dropInterceptor: ((NSPasteboard, Int) -> Bool)?
+
+    /// Puts image lines for `targets` into the text for a drop at `index`, as
+    /// one undo step. The lines go between lines rather than splitting one: at
+    /// `index` if it starts a line, and otherwise after the line it's in.
+    ///
+    /// `moving` is the range of an image line that the drop moves, which is
+    /// removed in the same step. Dropping it where it already is does nothing.
+    public func dropImageLines(_ targets: [String], at index: Int, moving: NSRange? = nil) {
+        let line = lineRange(containing: index)
+        let startsLine = index == line.location
+        let offset = startsLine ? index : line.end
+        // After the last line there's no line break to follow.
+        let needsBreak = !startsLine && !endsInTerminator(line)
+        let text = ImageLine.insertion(of: targets, atLineStart: !needsBreak)
+        guard let moving else {
+            replaceCharacters(
+                in: [Edit(range: NSRange(location: offset, length: 0), replacement: text)],
+                actionName: targets.count == 1 ? "Insert Image" : "Insert Images"
+            )
+            return
+        }
+        guard offset < moving.location || offset > moving.end else { return }
+        replaceCharacters(
+            in: [
+                Edit(range: moving, replacement: ""),
+                Edit(range: NSRange(location: offset, length: 0), replacement: text),
+            ],
+            actionName: "Move Image"
+        )
+    }
 
     /// The caret moved into an embed from the keyboard: the embed's view, the edge
     /// it came from, and the caret's x in this view's coordinates for vertical
@@ -480,7 +514,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL] + Self.interceptedDragTypes)
     }
     public required init?(coder: NSCoder) { fatalError() }
 
@@ -1766,7 +1800,12 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         }
         let (index, affinity) = charIndexAndAffinity(at: dropPoint(sender))
         showDropCaret(at: legalCaretOffset(index), affinity: affinity)
-        return .copy
+        // An image dragged from this editor moves. Anything else is copied in.
+        let source = sender.draggingSource as? NSView
+        let isOwnImage =
+            source?.isDescendant(of: self) == true
+            && sender.draggingPasteboard.availableType(from: [ImageEmbedView.dragType]) != nil
+        return isOwnImage ? .move : .copy
     }
 
     public override func draggingExited(_ sender: NSDraggingInfo?) { carets.hideDropCaret() }
@@ -1797,12 +1836,21 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         replaceCharacters(in: NSRange(location: index, length: 0), with: text)
     }
 
+    /// Drags that aren't files, which only a `dropInterceptor` can take: image
+    /// data, files promised rather than written yet, and an image being moved
+    /// from an `ImageEmbedView`.
+    private static let interceptedDragTypes: [NSPasteboard.PasteboardType] =
+        [.png, .tiff, ImageEmbedView.dragType]
+        + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+
     private func acceptsDrag(_ sender: NSDraggingInfo) -> Bool {
-        isEditable
-            && sender.draggingPasteboard.canReadObject(
-                forClasses: [NSURL.self],
-                options: Self.fileURLReadingOptions
-            )
+        guard isEditable else { return false }
+        let pasteboard = sender.draggingPasteboard
+        if pasteboard.canReadObject(forClasses: [NSURL.self], options: Self.fileURLReadingOptions) {
+            return true
+        }
+        return dropInterceptor != nil
+            && pasteboard.availableType(from: Self.interceptedDragTypes) != nil
     }
 
     private func dropPoint(_ sender: NSDraggingInfo) -> CGPoint {

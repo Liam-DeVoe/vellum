@@ -13,6 +13,10 @@ import Quartz
 /// - Delete removes it, through `onDelete`.
 /// - Space opens it in Quick Look, as a double-click does, if it has a `fileURL`.
 /// - ⌘C copies the image, and ⌘X copies then deletes.
+///
+/// The image can be dragged. Dropped on another app it's a copy of the image.
+/// Dropped back on its editor it reaches `EditorView.dropInterceptor`, where the
+/// host can tell it's this view's (`isSource(of:)`) and move the line instead.
 public final class ImageEmbedView: NSView {
     /// The image file. Setting it loads `image` from it, and Quick Look shows
     /// this file.
@@ -26,7 +30,10 @@ public final class ImageEmbedView: NSView {
     /// AppKit can read sets this itself and leaves `fileURL` nil, which also
     /// turns Quick Look off.
     public var image: NSImage? {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     /// The editor's text insets, so the image lines up with the text.
@@ -132,8 +139,15 @@ public final class ImageEmbedView: NSView {
         text.draw(at: NSPoint(x: leftInset, y: ((bounds.height - size.height) / 2).rounded()))
     }
 
+    /// The arrow over the image, which is something to click and drag. The rest
+    /// of its rows keep the editor's text cursor.
     public override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .arrow)
+        addCursorRect(image == nil ? bounds : imageRect, cursor: .arrow)
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        window?.invalidateCursorRects(for: self)
     }
 
     // MARK: - Selection
@@ -158,6 +172,41 @@ public final class ImageEmbedView: NSView {
     public override func mouseDown(with event: NSEvent) {
         select()
         if event.clickCount == 2 { toggleQuickLook() }
+        dragOrigin = imageRect.contains(convert(event.locationInWindow, from: nil)) ? event : nil
+    }
+
+    // MARK: - Dragging the image
+
+    /// Marks a drag as an image from an `ImageEmbedView`. Its string says which.
+    public static let dragType = NSPasteboard.PasteboardType("tybug.vellum.image-embed")
+
+    let dragID = UUID().uuidString
+    /// The mouse-down a drag could start from, if it was on the image.
+    private var dragOrigin: NSEvent?
+
+    /// Whether `pasteboard` holds a drag that started from this view.
+    public func isSource(of pasteboard: NSPasteboard) -> Bool {
+        pasteboard.string(forType: Self.dragType) == dragID
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard let origin = dragOrigin, let image else { return }
+        let start = origin.locationInWindow
+        let now = event.locationInWindow
+        // A few points of slack, so a shaky click isn't a drag.
+        guard hypot(now.x - start.x, now.y - start.y) > 3 else { return }
+        dragOrigin = nil
+
+        let item = NSPasteboardItem()
+        item.setString(dragID, forType: Self.dragType)
+        if let tiff = image.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        let dragging = NSDraggingItem(pasteboardWriter: item)
+        dragging.setDraggingFrame(imageRect, contents: image)
+        beginDraggingSession(with: [dragging], event: origin, source: self)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        dragOrigin = nil
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -223,6 +272,15 @@ public final class ImageEmbedView: NSView {
     public override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         panel.dataSource = nil
         panel.delegate = nil
+    }
+}
+
+extension ImageEmbedView: NSDraggingSource {
+    public func draggingSession(
+        _ session: NSDraggingSession,
+        sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        context == .withinApplication ? [.move, .copy] : .copy
     }
 }
 

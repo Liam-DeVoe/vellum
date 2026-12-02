@@ -67,8 +67,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             return self.insertImages(from: pasteboard, replacing: self.editor.selectionRange)
         }
         editor.dropInterceptor = { [weak self] pasteboard, index in
-            self?.insertImages(from: pasteboard, replacing: NSRange(location: index, length: 0))
-                ?? false
+            self?.dropImages(from: pasteboard, at: index) ?? false
         }
 
         updateWindowTitle()
@@ -101,13 +100,38 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         return image
     }
 
-    /// Takes the images a paste or drop carries into the document and shows them
-    /// in place of `range`. Returns false, having done nothing, if there are
-    /// none, so the editor handles it as text.
+    /// Takes the images a paste carries into the document and shows them in
+    /// place of `range`. Returns false, having done nothing, if there are none,
+    /// so the editor handles it as text.
     private func insertImages(from pasteboard: NSPasteboard, replacing range: NSRange) -> Bool {
         let files = PasteboardImage.images(from: pasteboard)
         guard !files.isEmpty else { return false }
-        let names = files.map { file in
+        imageLines.insert(store(files), replacing: range)
+        return true
+    }
+
+    /// Handles a drop at `index`: one of this document's images being moved, or
+    /// images from elsewhere, which go between lines. Returns false if the drop
+    /// is neither.
+    private func dropImages(from pasteboard: NSPasteboard, at index: Int) -> Bool {
+        if imageLines.moveImage(from: pasteboard, to: index) { return true }
+        let files = PasteboardImage.images(from: pasteboard)
+        if !files.isEmpty {
+            editor.dropImageLines(store(files), at: index)
+            return true
+        }
+        guard PasteboardImage.promisesImages(pasteboard) else { return false }
+        PasteboardImage.receivePromisedImages(from: pasteboard) { [weak self] files in
+            guard let self, !files.isEmpty else { return }
+            // The files arrive a moment later, and the text may have changed.
+            self.editor.dropImageLines(self.store(files), at: min(index, self.editor.textLength))
+        }
+        return true
+    }
+
+    /// Adds `files` to the document's images and returns their new names.
+    private func store(_ files: [PasteboardImage.File]) -> [String] {
+        files.map { file in
             let name = ImageDocument.newName(
                 fileExtension: file.fileExtension,
                 taken: imageData.keys
@@ -115,8 +139,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             imageData[name] = file.data
             return name
         }
-        imageLines.insert(names, replacing: range)
-        return true
     }
 
     /// What a save writes: the text, and the images it shows now.
