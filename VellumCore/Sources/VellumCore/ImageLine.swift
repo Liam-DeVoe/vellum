@@ -3,20 +3,26 @@ import Foundation
 /// An image in plain text: a line holding only `![alt](target)`, the markdown
 /// image syntax. What `target` names is up to the host.
 ///
+/// The alt text can end with `|` and a number, as in `![alt|300](target)`, which
+/// is the width to show the image at, in points.
+///
 /// Only whole lines count, because an image is shown through an `Embed`, which
 /// replaces whole lines. The same syntax inside a sentence stays text.
 public enum ImageLine {
     public struct Match: Equatable {
         /// The whole line, terminator included.
         public var range: NSRange
+        /// Without the width.
         public var alt: String
         public var target: String
+        /// Nil if the line gives none.
+        public var width: Int?
     }
 
-    /// The alt text is group 1 and the target group 2. Spaces and tabs around the
-    /// image are allowed.
+    /// The alt text is group 1, the width group 2, and the target group 3. Spaces
+    /// and tabs around the image are allowed.
     private static let regex = try! NSRegularExpression(  // swiftlint:disable:this force_try
-        pattern: #"^[ \t]*!\[([^\]\n\r]*)\]\(([^)\s]+)\)[ \t]*$"#,
+        pattern: #"^[ \t]*!\[([^\]\n\r]*?)(?:\|([0-9]{1,5}))?\]\(([^)\s]+)\)[ \t]*$"#,
         options: [.anchorsMatchLines]
     )
 
@@ -28,14 +34,40 @@ public enum ImageLine {
             Match(
                 range: text.lineRange(for: $0.range),
                 alt: text.substring(with: $0.range(at: 1)),
-                target: text.substring(with: $0.range(at: 2))
+                target: text.substring(with: $0.range(at: 3)),
+                width: width(in: text, at: $0.range(at: 2))
             )
         }
     }
 
+    /// A width of zero is no width.
+    private static func width(in text: NSString, at range: NSRange) -> Int? {
+        guard range.location != NSNotFound, let width = Int(text.substring(with: range)), width > 0
+        else { return nil }
+        return width
+    }
+
     /// The text of an image line, without a terminator.
-    public static func text(target: String, alt: String = "") -> String {
-        "![\(alt)](\(target))"
+    public static func text(target: String, alt: String = "", width: Int? = nil) -> String {
+        "![\(alt)\(width.map { "|\($0)" } ?? "")](\(target))"
+    }
+
+    /// The edit that gives the image line `line` the width `width`, or takes its
+    /// width away for nil: the range within `line` to replace, and the text to
+    /// put there. Nil if `line` isn't an image line or already has that width.
+    public static func edit(settingWidth width: Int?, in line: NSString)
+        -> (range: NSRange, replacement: String)?
+    {
+        let whole = NSRange(location: 0, length: line.length)
+        guard let match = regex.firstMatch(in: line as String, range: whole),
+            self.width(in: line, at: match.range(at: 2)) != width
+        else { return nil }
+        // From the end of the alt text to the `]`.
+        let altEnd = match.range(at: 1).end
+        let close = match.range(at: 3).location - 2
+        return (
+            NSRange(location: altEnd, length: close - altEnd), width.map { "|\($0)" } ?? ""
+        )
     }
 
     /// The text that puts images for `targets` on lines of their own when it

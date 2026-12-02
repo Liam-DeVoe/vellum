@@ -2,7 +2,8 @@ import AppKit
 
 /// Shows the images in an editor's text: each line reading `![](name)`
 /// (`ImageLine`) whose name the host has an image for is drawn by an
-/// `ImageEmbedView`.
+/// `ImageEmbedView`. A line with a width, like `![|300](name)`, shows its image
+/// that wide, and resizing an image writes its new width into its line.
 ///
 /// It follows edits through `EditorView.onEdits`, and looks only at the lines an
 /// edit touched, so its work per keystroke doesn't grow with the document.
@@ -49,7 +50,7 @@ public final class ImageLines: NSObject {
         }
         let embeds = editor.embeds
         if let embed = embeds.first(where: { $0.view === entries[i].view }) {
-            editor.dropImageLines([entries[i].name], at: index, moving: embed.range)
+            editor.moveImageLine(embed.range, toDropAt: index)
         }
         return true
     }
@@ -62,15 +63,16 @@ public final class ImageLines: NSObject {
     /// after `loadText`, not for edits.
     public func rescan() {
         let found = ImageLine.matches(in: editor.text as NSString).compactMap { match in
-            image(match.target).map { (match.range, match.target, $0) }
+            image(match.target).map { Found(range: match.range, match: match, image: $0) }
         }
         var spare = entries
         var embeds: [Embed] = []
-        entries = found.map { range, name, image in
-            let view = takeView(named: name, from: &spare)
-            view.image = image
-            embeds.append(embed(range, view))
-            return (name, view)
+        entries = found.map { found in
+            let view = takeView(named: found.match.target, from: &spare)
+            view.image = found.image
+            view.width = found.match.width.map { CGFloat($0) }
+            embeds.append(embed(found.range, view))
+            return (found.match.target, view)
         }
         setEmbeds(embeds)
     }
@@ -128,19 +130,28 @@ public final class ImageLines: NSObject {
             else { continue }
             merged.append((embed.range, spare.remove(at: i).name, view))
         }
-        for (range, name, image) in found {
-            let view = takeView(named: name, from: &spare)
-            if view.image == nil { view.image = image }
-            merged.append((range, name, view))
+        for found in found {
+            let view = takeView(named: found.match.target, from: &spare)
+            if view.image == nil { view.image = found.image }
+            view.width = found.match.width.map { CGFloat($0) }
+            merged.append((found.range, found.match.target, view))
         }
         merged.sort { $0.range.location < $1.range.location }
         entries = merged.map { ($0.name, $0.view) }
         setEmbeds(merged.map { embed($0.range, $0.view) })
     }
 
+    /// An image line the host has an image for.
+    private struct Found {
+        /// The whole line, in the editor's text.
+        var range: NSRange
+        var match: ImageLine.Match
+        var image: NSImage
+    }
+
     /// The image lines among the lines of `span`, which is whole lines.
-    private func imageLines(in span: NSRange) -> [(NSRange, String, NSImage)] {
-        var found: [(NSRange, String, NSImage)] = []
+    private func imageLines(in span: NSRange) -> [Found] {
+        var found: [Found] = []
         var offset = span.location
         while offset < span.end || (offset == span.location && span.length == 0) {
             let line = editor.lineRange(containing: offset)
@@ -148,7 +159,7 @@ public final class ImageLines: NSObject {
                 let match = ImageLine.matches(in: editor.substring(with: line) as NSString).first,
                 let image = image(match.target)
             {
-                found.append((line, match.target, image))
+                found.append(Found(range: line, match: match, image: image))
             }
             guard line.length > 0 else { break }
             offset = line.end
@@ -181,8 +192,30 @@ public final class ImageLines: NSObject {
             guard let self, let view else { return }
             self.delete(view)
         }
+        view.onResize = { [weak self] in self?.layoutImages() }
+        view.onResizeEnd = { [weak self, weak view] width in
+            guard let self, let view else { return }
+            self.setWidth(width, of: view)
+        }
         configureView?(view)
         return view
+    }
+
+    /// Writes the image's new width into its line, as one undo step. The view
+    /// stays selected: it's found again by `editsDidHappen`.
+    private func setWidth(_ width: CGFloat, of view: ImageEmbedView) {
+        guard editor.isEditable,
+            let line = editor.embeds.first(where: { $0.view === view })?.range,
+            let edit = ImageLine.edit(
+                settingWidth: Int(width.rounded()),
+                in: editor.substring(with: line) as NSString
+            )
+        else { return }
+        let range = NSRange(location: line.location + edit.range.location, length: edit.range.length)
+        editor.replaceCharacters(
+            in: [Edit(range: range, replacement: edit.replacement)],
+            actionName: "Resize Image"
+        )
     }
 
     /// Removes the image's line, as one undo step.
@@ -220,6 +253,11 @@ public final class ImageLines: NSObject {
         guard !entries.isEmpty,
             editor.bounds.width != layoutWidth || editor.rowHeight != layoutRowHeight
         else { return }
+        layoutImages()
+    }
+
+    /// Works out every image's rows again.
+    private func layoutImages() {
         let current = editor.embeds
         guard current.count == entries.count else { return }
         setEmbeds(zip(current, entries).map { embed($0.range, $1.view) })

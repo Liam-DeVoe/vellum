@@ -189,6 +189,18 @@ struct LineOperations {
         )
     }
 
+    /// The text of every logical line a cursor touches, each ending in a line
+    /// break, including a last line that has none in the document. It's what a
+    /// cut with nothing selected puts on the clipboard, so pasting it gives
+    /// whole lines back.
+    func touchedLinesText() -> String {
+        guard storage.length > 0 else { return "" }
+        return Self.runs(of: touchedLines()).map { run in
+            let text = storage.substring(span(ofLines: run))
+            return text.hasSuffix("\n") || text.hasSuffix("\r") ? text : text + "\n"
+        }.joined()
+    }
+
     // MARK: - Lines and runs
 
     /// Every logical line any cursor touches, sorted, each listed once. Cursors

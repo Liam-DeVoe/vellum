@@ -209,6 +209,114 @@ struct ImageDocumentTests {
         #expect(!lines.moveImage(from: other, to: 0))
     }
 
+    @Test func movingAnImageKeepsItsWidth() throws {
+        let (context, lines) = try tracked("one\n![|90](a.png)\ntwo")
+        let view = try #require(context.editor.embeds.first?.view as? ImageEmbedView)
+        let drag = pasteboard { $0.setString(view.dragID, forType: ImageEmbedView.dragType) }
+        #expect(lines.moveImage(from: drag, to: 0))
+        #expect(context.editor.text == "![|90](a.png)\none\ntwo")
+        #expect((context.editor.embeds.first?.view as? ImageEmbedView)?.width == 90)
+    }
+
+    @Test func selectAllFromASelectedImageSelectsTheTextNotTheImage() throws {
+        let (context, lines) = try tracked("one\n![](a.png)\n![](b.png)\ntwo")
+        let view = try #require(context.editor.embeds.first?.view as? ImageEmbedView)
+        view.select()
+        // As the menu sends them: to the first responder, then up the chain.
+        func send(_ action: Selector) {
+            _ = context.window.firstResponder?.tryToPerform(action, with: nil)
+        }
+        send(#selector(NSResponder.selectAll(_:)))
+        #expect(context.window.firstResponder === context.editor)
+        send(#selector(NSText.cut(_:)))
+        #expect(context.editor.text == "")
+        #expect(lines.names.isEmpty)
+    }
+
+    // MARK: - Resizing
+
+    /// Drags the selected image's bottom right handle by `dx`. The test image
+    /// is 40 points square.
+    private func dragHandle(of view: ImageEmbedView, shownAt width: CGFloat = 40, by dx: CGFloat) {
+        let corner = NSPoint(x: view.leftInset + width, y: (view.bounds.height + width) / 2)
+        #expect(view.beginResize(at: corner))
+        view.continueResize(to: NSPoint(x: corner.x + dx / 2, y: corner.y))
+        view.continueResize(to: NSPoint(x: corner.x + dx, y: corner.y))
+        view.endResize()
+    }
+
+    @Test func aLinesWidthIsTheWidthItsImageIsShownAt() throws {
+        let (context, lines) = try tracked("![](a.png)\n![|160](a.png)\n")
+        let views = context.editor.embeds.compactMap { $0.view as? ImageEmbedView }
+        #expect(lines.names == ["a.png", "a.png"])
+        #expect(views.map(\.width) == [nil, 160])
+        #expect(context.editor.embeds[1].extraRows > context.editor.embeds[0].extraRows)
+    }
+
+    @Test func draggingAHandleResizesTheImageAsOneUndoStep() throws {
+        let (context, lines) = try tracked("one\n![](a.png)\ntwo")
+        let editor = context.editor
+        let view = try #require(editor.embeds.first?.view as? ImageEmbedView)
+        let rowsBefore = editor.embeds[0].extraRows
+        // The handles are only there while the image is selected.
+        #expect(!view.beginResize(at: NSPoint(x: view.leftInset + 40, y: view.bounds.midY + 20)))
+        view.select()
+
+        dragHandle(of: view, by: 80)
+        #expect(editor.text == "one\n![|120](a.png)\ntwo")
+        #expect(lines.names == ["a.png"])
+        #expect(editor.embeds.first?.view === view)
+        #expect(view.width == 120)
+        #expect(editor.embeds[0].extraRows > rowsBefore)
+        #expect(context.window.firstResponder === view)
+        #expect(editor.undoManager?.undoActionName == "Resize Image")
+
+        editor.undo(nil)
+        #expect(editor.text == "one\n![](a.png)\ntwo")
+        #expect(view.width == nil)
+        #expect(editor.embeds[0].extraRows == rowsBefore)
+
+        editor.redo(nil)
+        #expect(editor.text == "one\n![|120](a.png)\ntwo")
+        #expect(view.width == 120)
+    }
+
+    @Test func aResizeStopsAtTheTextWidthAndAMinimum() throws {
+        let (context, lines) = try tracked("![](a.png)\n")
+        let editor = context.editor
+        let view = try #require(editor.embeds.first?.view as? ImageEmbedView)
+        view.select()
+        let textWidth = view.bounds.width - view.leftInset - view.rightInset
+
+        dragHandle(of: view, by: 5000)
+        #expect(view.width == textWidth)
+        #expect(lines.names == ["a.png"])
+        dragHandle(of: view, shownAt: textWidth, by: -5000)
+        #expect(view.width == ImageEmbedView.minWidth)
+        #expect(editor.text == "![|\(Int(ImageEmbedView.minWidth))](a.png)\n")
+    }
+
+    @Test func aDragThatEndsWhereItStartedEditsNothing() throws {
+        let (context, lines) = try tracked("![|120](a.png)\n")
+        let view = try #require(context.editor.embeds.first?.view as? ImageEmbedView)
+        view.select()
+        let rows = context.editor.embeds[0].extraRows
+        dragHandle(of: view, shownAt: 120, by: 0)
+        #expect(context.editor.text == "![|120](a.png)\n")
+        #expect(context.editor.undoManager?.canUndo == false)
+        #expect(context.editor.embeds[0].extraRows == rows)
+        #expect(lines.names == ["a.png"])
+    }
+
+    @Test func aReadOnlyImageHasNoHandles() throws {
+        let (context, lines) = try tracked("![](a.png)\n")
+        let view = try #require(context.editor.embeds.first?.view as? ImageEmbedView)
+        view.isEditable = false
+        view.select()
+        #expect(lines.names == ["a.png"])
+        #expect(!view.beginResize(at: NSPoint(x: view.leftInset + 40, y: view.bounds.midY + 20)))
+    }
+
     @Test func imageDataCanOnlyBeDroppedWhereAHostTakesIt() throws {
         let data = try png()
         let context = LayoutFixture.editorInWindow(text: "one")

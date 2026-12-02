@@ -140,31 +140,45 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// Puts image lines for `targets` into the text for a drop at `index`, as
     /// one undo step. The lines go between lines rather than splitting one: at
     /// `index` if it starts a line, and otherwise after the line it's in.
-    ///
-    /// `moving` is the range of an image line that the drop moves, which is
-    /// removed in the same step. Dropping it where it already is does nothing.
-    public func dropImageLines(_ targets: [String], at index: Int, moving: NSRange? = nil) {
-        let line = lineRange(containing: index)
-        let startsLine = index == line.location
-        let offset = startsLine ? index : line.end
-        // After the last line there's no line break to follow.
-        let needsBreak = !startsLine && !endsInTerminator(line)
-        let text = ImageLine.insertion(of: targets, atLineStart: !needsBreak)
-        guard let moving else {
-            replaceCharacters(
-                in: [Edit(range: NSRange(location: offset, length: 0), replacement: text)],
-                actionName: targets.count == 1 ? "Insert Image" : "Insert Images"
-            )
-            return
-        }
-        guard offset < moving.location || offset > moving.end else { return }
+    public func dropImageLines(_ targets: [String], at index: Int) {
+        let (offset, needsBreak) = dropPosition(at: index)
         replaceCharacters(
             in: [
-                Edit(range: moving, replacement: ""),
+                Edit(
+                    range: NSRange(location: offset, length: 0),
+                    replacement: ImageLine.insertion(of: targets, atLineStart: !needsBreak)
+                )
+            ],
+            actionName: targets.count == 1 ? "Insert Image" : "Insert Images"
+        )
+    }
+
+    /// Moves the image line at `range` for a drop at `index`, as one undo step.
+    /// It lands where `dropImageLines` would put a new one, with its text as it
+    /// was. Dropping it where it already is does nothing.
+    public func moveImageLine(_ range: NSRange, toDropAt index: Int) {
+        let (offset, needsBreak) = dropPosition(at: index)
+        guard offset < range.location || offset > range.end else { return }
+        var content = range
+        while content.length > 0, isTerminator(storage.character(at: content.end - 1)) {
+            content.length -= 1
+        }
+        let text = (needsBreak ? "\n" : "") + storage.substring(content) + "\n"
+        replaceCharacters(
+            in: [
+                Edit(range: range, replacement: ""),
                 Edit(range: NSRange(location: offset, length: 0), replacement: text),
             ],
             actionName: "Move Image"
         )
+    }
+
+    /// Where lines dropped at `index` go, and whether they need a line break
+    /// put before them, which they do after a last line that has none.
+    private func dropPosition(at index: Int) -> (offset: Int, needsBreak: Bool) {
+        let line = lineRange(containing: index)
+        let startsLine = index == line.location
+        return (startsLine ? index : line.end, !startsLine && !endsInTerminator(line))
     }
 
     /// The caret moved into an embed from the keyboard: the embed's view, the edge
@@ -251,8 +265,15 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         )
     }
 
-    /// True while focus is in one of the embeds' views.
-    private var embedHasFocus: Bool { focusedEmbedIndex != nil }
+    /// True while focus is in one of the embeds' views. That includes the view
+    /// of an embed an edit has just dropped, which the host may be about to list
+    /// again.
+    private var embedHasFocus: Bool {
+        guard !embedViews.isEmpty, let responder = window?.firstResponder as? NSView,
+            responder !== self
+        else { return false }
+        return embedViews.contains { responder.isDescendant(of: $0) }
+    }
 
     private var focusedEmbedIndex: Int? {
         guard !engine.embeds.isEmpty, let responder = window?.firstResponder as? NSView,
@@ -1951,10 +1972,25 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         pb.declareTypes([.string], owner: nil)
         pb.setString(selectedText, forType: .string)
     }
+    /// With nothing selected, cuts the line of each caret. TextEdit does
+    /// nothing then; this follows VSCode.
     @objc public func cut(_ sender: Any?) {
+        guard hasSelection else {
+            cutLines(to: .general)
+            return
+        }
         copy(sender)
-        guard isEditable, hasSelection else { return }
+        guard isEditable else { return }
         editEachCursor { Edit(range: $0.range, replacement: "") }
+    }
+
+    /// Cuts every line a cursor touches to `pasteboard`, as one undo step.
+    func cutLines(to pasteboard: NSPasteboard) {
+        let operations = lineOperations
+        guard isEditable, let plan = operations.deleteLines() else { return }
+        pasteboard.declareTypes([.string], owner: nil)
+        pasteboard.setString(operations.touchedLinesText(), forType: .string)
+        apply(plan, actionName: "Cut")
     }
     @objc public func paste(_ sender: Any?) {
         guard isEditable else { return }
@@ -2001,6 +2037,9 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         return pieces.count == cursorCount ? pieces : []
     }
     public override func selectAll(_ sender: Any?) {
+        // From a focused embed, ⌘A reaches here up the responder chain. Take the
+        // focus, or the next ⌘C or ⌘X would go to the embed and not the selection.
+        if embedHasFocus { window?.makeFirstResponder(self) }
         setSelection(NSRange(location: 0, length: textLength))
     }
     @objc public func undo(_ sender: Any?) {
@@ -2048,7 +2087,8 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     public func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)): return hasSelection
-        case #selector(cut(_:)): return isEditable && hasSelection
+        // Without a selection it cuts the caret's line.
+        case #selector(cut(_:)): return isEditable && (hasSelection || textLength > 0)
         case #selector(paste(_:)): return isEditable
         case #selector(undo(_:)): return isEditable && (undoManager?.canUndo ?? false)
         case #selector(redo(_:)): return isEditable && (undoManager?.canRedo ?? false)

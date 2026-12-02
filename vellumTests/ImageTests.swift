@@ -52,6 +52,30 @@ struct ImageTests {
         #expect(ImageLine.matches(in: text).map(\.range) == [NSRange(location: 2, length: 10)])
     }
 
+    @Test func theAltTextCanEndWithAWidth() {
+        let text = "![|300](a.png)\n![alt|25](b.png)\n![a|b](c.png)\n![|0](d.png)" as NSString
+        let matches = ImageLine.matches(in: text)
+        #expect(matches.map(\.target) == ["a.png", "b.png", "c.png", "d.png"])
+        #expect(matches.map(\.width) == [300, 25, nil, nil])
+        #expect(matches.map(\.alt) == ["", "alt", "a|b", ""])
+        #expect(ImageLine.text(target: "a.png", alt: "alt", width: 300) == "![alt|300](a.png)")
+    }
+
+    @Test func settingAWidthEditsOnlyTheWidth() throws {
+        func setting(_ width: Int?, in line: String) -> String? {
+            guard let edit = ImageLine.edit(settingWidth: width, in: line as NSString) else {
+                return nil
+            }
+            return (line as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+        }
+        #expect(setting(300, in: "  ![alt](a.png)\n") == "  ![alt|300](a.png)\n")
+        #expect(setting(120, in: "![|300](a.png)") == "![|120](a.png)")
+        #expect(setting(nil, in: "![alt|300](a.png)") == "![alt](a.png)")
+        // Nothing to change, and not an image line.
+        #expect(setting(300, in: "![|300](a.png)") == nil)
+        #expect(setting(300, in: "see ![](a.png)") == nil)
+    }
+
     @Test func insertionPutsImagesOnTheirOwnLines() {
         let text = "ab\n\ncd" as NSString
         let atLineStart = ImageLine.insertion(
@@ -142,6 +166,19 @@ struct ImageTests {
             ImageEmbedView.displaySize(of: small, maxWidth: 400, maxHeight: 10)
                 == NSSize(width: 20, height: 10)
         )
+    }
+
+    @Test func anImageWithAWidthIsDrawnThatWideUpToTheTextWidth() {
+        let view = ImageEmbedView()
+        view.image = image(width: 100, height: 50)
+        view.maxImageHeight = 60
+        let padding = 2 * ImageEmbedView.verticalPadding
+        // Wider than the image itself, and taller than `maxImageHeight`.
+        view.width = 300
+        #expect(view.extraRows(width: 500, rowHeight: 10) == Int(ceil((150 + padding) / 10)) - 1)
+        #expect(view.extraRows(width: 200, rowHeight: 10) == Int(ceil((100 + padding) / 10)) - 1)
+        view.width = nil
+        #expect(view.extraRows(width: 500, rowHeight: 10) == Int(ceil((50 + padding) / 10)) - 1)
     }
 
     @Test func extraRowsCoverTheImageAndItsPadding() throws {

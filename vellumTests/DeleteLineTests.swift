@@ -8,6 +8,50 @@ import Testing
 /// semantics follow VSCode's delete-line.
 struct DeleteLineTests {
 
+    // MARK: - Cut with nothing selected
+
+    /// Cuts to a pasteboard of its own, and returns what landed on it.
+    @MainActor private func cutLines(_ view: EditorView) -> String? {
+        let pasteboard = NSPasteboard(name: .init("vellum-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        view.cutLines(to: pasteboard)
+        return pasteboard.string(forType: .string)
+    }
+
+    @Test @MainActor func cuttingWithNothingSelectedCutsTheCaretsLine() {
+        let ctx = LayoutFixture.editorInWindow(text: "alpha\nbeta\ngamma")
+        let view = ctx.editor
+        view.setCaret(8)
+        #expect(cutLines(view) == "beta\n")
+        #expect(view.text == "alpha\ngamma")
+        #expect(view.selectionRanges == carets([8]))
+        #expect(view.undoManager?.undoActionName == "Cut")
+        view.undo(nil)
+        #expect(view.text == "alpha\nbeta\ngamma")
+    }
+
+    @Test @MainActor func aCutLastLineStillEndsInALineBreak() {
+        let ctx = LayoutFixture.editorInWindow(text: "alpha\nbeta")
+        let view = ctx.editor
+        view.setCaret(7)
+        #expect(cutLines(view) == "beta\n")
+        #expect(view.text == "alpha")
+    }
+
+    @Test @MainActor func severalCaretsCutEachOfTheirLinesOnce() {
+        let ctx = LayoutFixture.editorInWindow(text: "one\ntwo\nthree\nfour")
+        let view = ctx.editor
+        view.setSelections([0, 1, 9].map { NSRange(location: $0, length: 0) })
+        #expect(cutLines(view) == "one\nthree\n")
+        #expect(view.text == "two\nfour")
+    }
+
+    @Test @MainActor func cuttingInAnEmptyDocumentLeavesThePasteboardAlone() {
+        let ctx = LayoutFixture.editorInWindow(text: "")
+        #expect(cutLines(ctx.editor) == nil)
+        #expect(ctx.editor.undoManager?.canUndo == false)
+    }
+
     // MARK: - One cursor
 
     @Test @MainActor func deletesTheCaretsLineAndKeepsTheColumn() {

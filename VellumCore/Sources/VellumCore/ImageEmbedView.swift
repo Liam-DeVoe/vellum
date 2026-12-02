@@ -4,8 +4,8 @@ import Quartz
 /// An image shown in place of its line of text, for use as an `Embed`'s view.
 ///
 /// The image is drawn at its own size, shrunk to fit the text width and
-/// `maxImageHeight`, and never enlarged. Give the embed `extraRows(...)` so the
-/// rows under it are tall enough.
+/// `maxImageHeight`, and never enlarged. With a `width` it's drawn that wide
+/// instead. Give the embed `extraRows(...)` so the rows under it are tall enough.
 ///
 /// Clicking the image, or arrowing into it (pass the view on from
 /// `EditorView.onEnterEmbed` to `select()`), selects it. While it's selected:
@@ -13,6 +13,9 @@ import Quartz
 /// - Delete removes it, through `onDelete`.
 /// - Space opens it in Quick Look, as a double-click does, if it has a `fileURL`.
 /// - ⌘C copies the image, and ⌘X copies then deletes.
+/// - Dragging either handle on its right corners resizes it, keeping its shape.
+///   The drag changes `width` and calls `onResize` as it goes, and `onResizeEnd`
+///   when it ends.
 ///
 /// The image can be dragged. Dropped on another app it's a copy of the image.
 /// Dropped back on its editor it reaches `EditorView.dropInterceptor`, where the
@@ -39,9 +42,18 @@ public final class ImageEmbedView: NSView {
     /// The editor's text insets, so the image lines up with the text.
     public var leftInset: CGFloat = 0
     public var rightInset: CGFloat = 0
-    /// Taller images are scaled down to this.
+    /// Taller images are scaled down to this, unless they have a `width`.
     public var maxImageHeight: CGFloat = 480
-    /// Whether Delete and Cut remove the image.
+    /// The width to draw the image at, which can be more than its own. It's
+    /// still shrunk to fit the text width. Nil draws the image at its own size.
+    public var width: CGFloat? {
+        didSet {
+            guard width != oldValue else { return }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    /// Whether Delete and Cut remove the image, and whether it can be resized.
     public var isEditable = true
 
     /// Shown in place of an image that can't be loaded.
@@ -56,6 +68,10 @@ public final class ImageEmbedView: NSView {
     /// The user left the image from the keyboard, towards this edge.
     public var onExit: ((EmbedEdge) -> Void)?
     public var onDelete: (() -> Void)?
+    /// The image's size changed during a resize, so its `extraRows` may have.
+    public var onResize: (() -> Void)?
+    /// The user finished a resize that left the image at a new `width`.
+    public var onResizeEnd: ((CGFloat) -> Void)?
 
     /// Space above and below the image.
     public static let verticalPadding: CGFloat = 6
@@ -74,34 +90,137 @@ public final class ImageEmbedView: NSView {
         return NSSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
     }
 
+    /// `size` scaled to be `width` wide, keeping its shape.
+    public static func displaySize(of size: NSSize, width: CGFloat) -> NSSize {
+        guard size.width > 0, size.height > 0, width > 0 else { return .zero }
+        return NSSize(width: width.rounded(), height: (size.height * width / size.width).rounded())
+    }
+
+    /// The size the image is drawn at where the text is `textWidth` wide.
+    /// `maxHeight` only limits an image without a `width`.
+    private func displaySize(textWidth: CGFloat, maxHeight: CGFloat) -> NSSize {
+        guard let image else { return .zero }
+        if let width {
+            return Self.displaySize(of: image.size, width: min(width, textWidth))
+        }
+        return Self.displaySize(of: image.size, maxWidth: textWidth, maxHeight: maxHeight)
+    }
+
     /// The `Embed.extraRows` this image needs in an editor `width` wide whose
     /// rows are `rowHeight` tall. Zero without an image: the missing-image text
     /// fits on the line.
     public func extraRows(width: CGFloat, rowHeight: CGFloat) -> Int {
-        guard let image, rowHeight > 0 else { return 0 }
-        let size = Self.displaySize(
-            of: image.size,
-            maxWidth: width - leftInset - rightInset,
-            maxHeight: maxImageHeight
-        )
-        let rows = Int(ceil((size.height + 2 * Self.verticalPadding) / rowHeight))
+        guard image != nil, rowHeight > 0 else { return 0 }
+        let size = displaySize(textWidth: width - leftInset - rightInset, maxHeight: maxImageHeight)
+        let top = resize?.top ?? Self.verticalPadding
+        let rows = Int(ceil((top + size.height + Self.verticalPadding) / rowHeight))
         return max(0, rows - 1)
     }
 
-    /// Where the image is drawn: at the left inset, centred vertically.
+    /// Where the image is drawn: at the left inset, centred vertically. During
+    /// a resize its top stays where it was instead, so it doesn't shift up and
+    /// down as its rows are added and removed.
     private var imageRect: NSRect {
-        guard let image else { return .zero }
-        let size = Self.displaySize(
-            of: image.size,
-            maxWidth: bounds.width - leftInset - rightInset,
+        guard image != nil else { return .zero }
+        let size = displaySize(
+            textWidth: bounds.width - leftInset - rightInset,
             maxHeight: min(maxImageHeight, bounds.height - 2 * Self.verticalPadding)
         )
         return NSRect(
             x: leftInset,
-            y: ((bounds.height - size.height) / 2).rounded(),
+            y: resize?.top ?? ((bounds.height - size.height) / 2).rounded(),
             width: size.width,
             height: size.height
         )
+    }
+
+    // MARK: - Resizing
+
+    private enum Corner: CaseIterable {
+        case topRight
+        case bottomRight
+    }
+
+    /// A resize in progress.
+    private struct Resize {
+        var corner: Corner
+        /// The y of the image's top, which stays put.
+        var top: CGFloat
+        /// The image's size when the drag started.
+        var startSize: NSSize
+        /// From the pointer to the image's corner when the drag started.
+        var grab: NSSize
+        /// `width` when the drag started.
+        var oldWidth: CGFloat?
+    }
+    private var resize: Resize?
+
+    /// The narrowest an image can be dragged.
+    static let minWidth: CGFloat = 16
+    private static let handleSize: CGFloat = 8
+
+    private var showsHandles: Bool { isSelected && isEditable && image != nil }
+
+    private func handleRect(_ corner: Corner) -> NSRect {
+        let rect = imageRect
+        let half = Self.handleSize / 2
+        return NSRect(
+            x: rect.maxX - half,
+            y: (corner == .topRight ? rect.minY : rect.maxY) - half,
+            width: Self.handleSize,
+            height: Self.handleSize
+        )
+    }
+
+    /// Starts a resize if `point` is on a handle. The mouse handlers call these
+    /// three with the pointer's position in this view.
+    func beginResize(at point: NSPoint) -> Bool {
+        guard showsHandles,
+            let corner = Corner.allCases.first(where: {
+                handleRect($0).insetBy(dx: -3, dy: -3).contains(point)
+            })
+        else { return false }
+        let rect = imageRect
+        resize = Resize(
+            corner: corner,
+            top: rect.minY,
+            startSize: rect.size,
+            grab: NSSize(
+                width: rect.maxX - point.x,
+                height: (corner == .topRight ? rect.minY : rect.maxY) - point.y
+            ),
+            oldWidth: width
+        )
+        return true
+    }
+
+    func continueResize(to point: NSPoint) {
+        guard let resize, resize.startSize.height > 0 else { return }
+        var target = point.x + resize.grab.width - leftInset
+        // The image's top doesn't move, so only the bottom corner follows the
+        // pointer down. It goes with whichever direction has moved it further.
+        if resize.corner == .bottomRight {
+            let height = point.y + resize.grab.height - resize.top
+            let fromHeight = height * resize.startSize.width / resize.startSize.height
+            if abs(fromHeight - resize.startSize.width) > abs(target - resize.startSize.width) {
+                target = fromHeight
+            }
+        }
+        let textWidth = bounds.width - leftInset - rightInset
+        let newWidth = max(Self.minWidth, min(target.rounded(), textWidth))
+        guard newWidth != imageRect.width else { return }
+        width = newWidth
+        onResize?()
+    }
+
+    func endResize() {
+        guard let resize else { return }
+        let old = resize.oldWidth
+        self.resize = nil
+        needsDisplay = true
+        // The image is centred again, which can take fewer rows.
+        onResize?()
+        if let width, width != old { onResizeEnd?(width) }
     }
 
     // MARK: - Drawing
@@ -125,6 +244,14 @@ public final class ImageEmbedView: NSView {
         let ring = NSBezierPath(roundedRect: rect.insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3)
         ring.lineWidth = 2
         ring.stroke()
+        guard showsHandles else { return }
+        for corner in Corner.allCases {
+            let handle = NSBezierPath(ovalIn: handleRect(corner))
+            NSColor.white.setFill()
+            handle.fill()
+            handle.lineWidth = 1.5
+            handle.stroke()
+        }
     }
 
     private func drawMissing() {
@@ -143,6 +270,15 @@ public final class ImageEmbedView: NSView {
     /// of its rows keep the editor's text cursor.
     public override func resetCursorRects() {
         addCursorRect(image == nil ? bounds : imageRect, cursor: .arrow)
+        guard showsHandles else { return }
+        addCursorRect(
+            handleRect(.topRight),
+            cursor: .frameResize(position: .topRight, directions: .all)
+        )
+        addCursorRect(
+            handleRect(.bottomRight),
+            cursor: .frameResize(position: .bottomRight, directions: .all)
+        )
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -159,17 +295,21 @@ public final class ImageEmbedView: NSView {
         window?.makeFirstResponder(self)
     }
 
+    // The handles, and their cursors, come and go with the selection.
     public override func becomeFirstResponder() -> Bool {
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
         return true
     }
 
     public override func resignFirstResponder() -> Bool {
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
         return true
     }
 
     public override func mouseDown(with event: NSEvent) {
+        if beginResize(at: convert(event.locationInWindow, from: nil)) { return }
         select()
         if event.clickCount == 2 { toggleQuickLook() }
         dragOrigin = imageRect.contains(convert(event.locationInWindow, from: nil)) ? event : nil
@@ -190,6 +330,10 @@ public final class ImageEmbedView: NSView {
     }
 
     public override func mouseDragged(with event: NSEvent) {
+        if resize != nil {
+            continueResize(to: convert(event.locationInWindow, from: nil))
+            return
+        }
         guard let origin = dragOrigin, let image else { return }
         let start = origin.locationInWindow
         let now = event.locationInWindow
@@ -206,6 +350,7 @@ public final class ImageEmbedView: NSView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        endResize()
         dragOrigin = nil
     }
 
