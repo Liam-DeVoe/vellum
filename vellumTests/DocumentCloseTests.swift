@@ -37,7 +37,7 @@ struct DocumentCloseTests {
 
     @Test @MainActor func fileBackedWhitespaceOnlyDocumentNeedsReview() {
         let url = URL(fileURLWithPath: "/tmp/vellum-close-prompt-test.txt")
-        let controller = EditorWindowController(fileURL: url, text: "")
+        let controller = EditorWindowController(fileURL: url, contents: "")
         editor(of: controller).execute(.insertNewline)
         #expect(controller.needsSaveReview)
     }

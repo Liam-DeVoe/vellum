@@ -12,6 +12,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
     private(set) var isDirty: Bool = false { didSet { updateWindowTitle() } }
 
+    /// The document's images, by the name its text shows them with
+    /// (`ImageDocument`). An image whose line is deleted stays here, so undo can
+    /// bring it back, but isn't saved.
+    private var imageData: [String: Data] = [:]
+    /// `imageData`, decoded as each is first shown.
+    private var decodedImages: [String: NSImage] = [:]
+    private lazy var imageLines = ImageLines(editor: editor) { [weak self] name in
+        self?.image(named: name)
+    }
+
     var onClose: (() -> Void)?
 
     // MARK: - Init
@@ -20,8 +30,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         self.init(fileURL: nil, text: "", displayName: "Untitled \(untitledNumber)")
     }
 
-    convenience init(fileURL: URL, text: String) {
-        self.init(fileURL: fileURL, text: text, displayName: fileURL.lastPathComponent)
+    /// `contents` is the file as read: the text, and any images after it.
+    convenience init(fileURL: URL, contents: String) {
+        let document = ImageDocument.parse(contents)
+        self.init(fileURL: fileURL, text: document.text, displayName: fileURL.lastPathComponent)
+        imageData = document.images
+        // Without images no line can show one, and a large file isn't scanned.
+        if !imageData.isEmpty { imageLines.rescan() }
     }
 
     private init(fileURL: URL?, text: String, displayName: String) {
@@ -47,6 +62,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
         editor.loadText(text)
         editor.onChange = { [weak self] in self?.isDirty = true }
+        editor.pasteInterceptor = { [weak self] pasteboard in
+            guard let self else { return false }
+            return self.insertImages(from: pasteboard, replacing: self.editor.selectionRange)
+        }
+        editor.dropInterceptor = { [weak self] pasteboard, index in
+            self?.insertImages(from: pasteboard, replacing: NSRange(location: index, length: 0))
+                ?? false
+        }
 
         updateWindowTitle()
         window.makeFirstResponder(editor)
@@ -67,6 +90,42 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         window.subtitle = isDirty ? "Edited" : ""
         window.isDocumentEdited = false
         if let fileURL = fileURL { window.representedURL = fileURL }
+    }
+
+    // MARK: - Images
+
+    private func image(named name: String) -> NSImage? {
+        if let image = decodedImages[name] { return image }
+        guard let image = imageData[name].flatMap({ NSImage(data: $0) }) else { return nil }
+        decodedImages[name] = image
+        return image
+    }
+
+    /// Takes the images a paste or drop carries into the document and shows them
+    /// in place of `range`. Returns false, having done nothing, if there are
+    /// none, so the editor handles it as text.
+    private func insertImages(from pasteboard: NSPasteboard, replacing range: NSRange) -> Bool {
+        let files = PasteboardImage.images(from: pasteboard)
+        guard !files.isEmpty else { return false }
+        let names = files.map { file in
+            let name = ImageDocument.newName(
+                fileExtension: file.fileExtension,
+                taken: imageData.keys
+            )
+            imageData[name] = file.data
+            return name
+        }
+        imageLines.insert(names, replacing: range)
+        return true
+    }
+
+    /// What a save writes: the text, and the images it shows now.
+    var fileContents: String {
+        let shown = Set(imageLines.names)
+        return ImageDocument.serialize(
+            text: editor.text,
+            images: imageData.filter { shown.contains($0.key) }
+        )
     }
 
     // MARK: - File I/O
@@ -97,7 +156,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     @discardableResult
     private func write(to url: URL) -> Bool {
         do {
-            try editor.text.write(to: url, atomically: true, encoding: .utf8)
+            try fileContents.write(to: url, atomically: true, encoding: .utf8)
         } catch {
             NSAlert(error: error).runModal()
             return false

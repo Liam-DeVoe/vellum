@@ -134,8 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         do {
-            let text = try String(contentsOf: url, encoding: .utf8)
-            let wc = EditorWindowController(fileURL: url, text: text)
+            let contents = try String(contentsOf: url, encoding: .utf8)
+            let wc = EditorWindowController(fileURL: url, contents: contents)
             present(wc)
         } catch { NSAlert(error: error).runModal() }
     }

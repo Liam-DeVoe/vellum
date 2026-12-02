@@ -7,13 +7,19 @@ import AppKit
 /// at the end of the text. The editor doesn't draw or wrap those lines, and its
 /// caret never stops inside them. `view` is placed over the lines, across the
 /// editor's full width (insets included), one row per line.
+///
+/// `extraRows` makes the view taller than its lines, for content like an image
+/// whose text is one line. The rows are added below the last line, and the text
+/// after the embed moves down by as many.
 public struct Embed {
     public var range: NSRange
     public var view: NSView
+    public var extraRows: Int
 
-    public init(range: NSRange, view: NSView) {
+    public init(range: NSRange, view: NSView, extraRows: Int = 0) {
         self.range = range
         self.view = view
+        self.extraRows = max(0, extraRows)
     }
 }
 
@@ -21,6 +27,12 @@ public struct Embed {
 public enum EmbedEdge: Sendable {
     case top
     case bottom
+}
+
+/// What an embed contributes to the layout.
+struct EmbedShape: Hashable {
+    let range: NSRange
+    let extraRows: Int
 }
 
 /// The embeds, sorted by where they start, so the embed holding an offset is a
@@ -45,11 +57,16 @@ struct EmbedSet {
     var isEmpty: Bool { all.isEmpty }
     var ranges: [NSRange] { all.map(\.range) }
 
-    /// Same ranges with the same views, in the same order.
+    /// Same ranges and heights with the same views, in the same order.
     func isIdentical(to other: EmbedSet) -> Bool {
         all.count == other.all.count
-            && zip(all, other.all).allSatisfy { $0.range == $1.range && $0.view === $1.view }
+            && zip(all, other.all).allSatisfy {
+                $0.range == $1.range && $0.view === $1.view && $0.extraRows == $1.extraRows
+            }
     }
+
+    /// Each embed's range and extra rows, which is all the layout depends on.
+    var shapes: [EmbedShape] { all.map { EmbedShape(range: $0.range, extraRows: $0.extraRows) } }
 
     /// The index of the embed whose range contains `offset`.
     func index(containing offset: Int) -> Int? {

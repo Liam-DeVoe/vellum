@@ -331,6 +331,75 @@ struct EmbedTests {
         editor.setCaret(editor.textLength)
         #expect(editor.visibleRect == before)
     }
+
+    // MARK: - Extra rows
+
+    /// "ab", a one-line embed three rows taller than its line, then "cd".
+    static let tallText = "ab\n![](x.png)\ncd"
+    static let tall = NSRange(location: 3, length: 11)
+
+    static func tallEditor(extraRows: Int = 3) -> (EditorView, NSView) {
+        let editor = LayoutFixture.editor(text: tallText)
+        let view = NSView()
+        editor.embeds = [Embed(range: tall, view: view, extraRows: extraRows)]
+        return (editor, view)
+    }
+
+    @Test func extraRowsMakeTheViewTallerAndMoveTheTextBelowDown() throws {
+        let (editor, view) = Self.tallEditor()
+        #expect(editor.visualRowCount == 6)
+        #expect(view.frame.height == 4 * editor.rowHeight)
+        let above = try #require(editor.caretRect(atCharIndex: 0))
+        let below = try #require(editor.caretRect(atCharIndex: Self.tall.end))
+        #expect(abs(below.minY - above.minY - 5 * editor.rowHeight) < 0.01)
+        #expect(abs(view.frame.minY - above.minY - editor.rowHeight) < 1)
+    }
+
+    @Test func changingExtraRowsChangesTheLayout() {
+        let (editor, view) = Self.tallEditor()
+        editor.embeds = [Embed(range: Self.tall, view: view, extraRows: 1)]
+        #expect(editor.visualRowCount == 4)
+        #expect(view.frame.height == 2 * editor.rowHeight)
+        editor.embeds = []
+        #expect(editor.visualRowCount == 3)
+    }
+
+    @Test func extraRowsSurviveAResizeAndAnEditAbove() {
+        let (editor, view) = Self.tallEditor()
+        editor.setFrameSize(NSSize(width: editor.frame.width / 2, height: editor.frame.height))
+        #expect(editor.visualRowCount == 6)
+        editor.replaceCharacters(in: NSRange(location: 0, length: 0), with: "new\n")
+        #expect(editor.visualRowCount == 7)
+        #expect(editor.embeds.first?.range.location == Self.tall.location + 4)
+        #expect(view.frame.height == 4 * editor.rowHeight)
+    }
+
+    @Test func anEditIntoATallEmbedGivesItsRowsBack() {
+        let (editor, _) = Self.tallEditor()
+        editor.replaceCharacters(in: NSRange(location: Self.tall.location + 1, length: 1), with: "")
+        #expect(editor.embeds.isEmpty)
+        #expect(editor.visualRowCount == 3)
+    }
+
+    @Test func arrowingIntoATallEmbedFromEitherSideHandsItToTheHost() {
+        let (editor, _) = Self.tallEditor()
+        var edges: [EmbedEdge] = []
+        editor.onEnterEmbed = { _, edge, _ in edges.append(edge) }
+        editor.setCaret(1)
+        editor.execute(.moveDown(extending: false))
+        editor.setCaret(Self.tall.end + 1)
+        editor.execute(.moveUp(extending: false))
+        #expect(edges == [.top, .bottom])
+    }
+
+    @Test func aTallEmbedAtTheEndOfTheTextKeepsItsRows() {
+        let text = "ab\n![](x.png)"
+        let editor = LayoutFixture.editor(text: text)
+        let view = NSView()
+        editor.embeds = [Embed(range: NSRange(location: 3, length: 10), view: view, extraRows: 2)]
+        #expect(editor.visualRowCount == 4)
+        #expect(view.frame.height == 3 * editor.rowHeight)
+    }
 }
 
 private final class FocusableView: NSView {

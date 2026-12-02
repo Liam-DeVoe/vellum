@@ -18,6 +18,7 @@ The editor engine is the local Swift package `VellumCore/`. The app target only 
 vellum app
   AppDelegate                  (lifecycle, menu bar, document tracking)
     └── EditorWindowController (one window holding an EditorPane; file I/O, save prompts)
+          └── ImageDocument    (the file format: text, then a block of images)
 
 VellumCore
   EditorPane                   (scroll view + EditorView + FindBar; the find actions)
@@ -34,7 +35,13 @@ VellumCore
     │     ├── KeyBindings → EditorCommand
     │     └── WordBoundary
     └── FindBar
+  ImageLines                   (keeps an editor's image lines shown, looking only at edited lines)
+    ├── ImageLine              (the `![](name)` line syntax)
+    ├── ImageEmbedView         (draws one image as an embed)
+    └── PasteboardImage        (the images a paste or drop carries)
 ```
+
+A document can hold images. A pasted or dropped image is stored in the document's own file, after the text, and the text shows it with a line reading `![](name)`. `ImageDocument` documents the format. The file is still saved as `.txt`, so other editors show the text followed by a block of base64.
 
 Keep the `public` surface to what an embedding app needs. Hooks for embedding apps (`theme`, `onSelectionChange`, `commandInterceptor`, etc.) default to vellum's behavior, and `ExtensionPointTests` pins each one.
 

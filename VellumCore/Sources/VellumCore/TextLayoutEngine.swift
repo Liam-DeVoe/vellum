@@ -105,16 +105,41 @@ final class TextLayoutEngine {
     private var decorationStore = DecorationSet()
 
     /// Lines the host draws itself. Their lines never soft-wrap, so an embed's
-    /// rows are its lines. Edits move them through `applyEdit(_:replacing:)`.
+    /// rows are its lines plus its `extraRows`, which are recorded as empty wrap
+    /// segments after its last line: every row stays the same height, and the
+    /// rows below move down through the wrap table like any other wrap. Edits
+    /// move embeds through `applyEdit(_:replacing:)`.
     var embeds: EmbedSet {
         get { embedStore }
         set {
-            let changed = Set(embedStore.ranges).symmetricDifference(newValue.ranges)
+            let changed = Set(embedStore.shapes).symmetricDifference(newValue.shapes)
             embedStore = newValue
             guard !changed.isEmpty else { return }
-            for range in changed { remeasureLines(touching: range) }
+            for shape in changed { remeasureLines(touching: shape.range) }
             invalidateCTLineCache()
         }
+    }
+
+    /// The rows embed `index` covers, extra rows included.
+    func rows(ofEmbed index: Int) -> Range<Int> {
+        let range = embedStore.all[index].range
+        let firstLine = storage.lineIndex(containing: range.location)
+        let lastLine = storage.lineIndex(containing: max(range.location, range.end - 1))
+        let first = wrap.firstVisualLine(ofLine: firstLine)
+        let end = wrap.firstVisualLine(ofLine: lastLine) + wrap.segmentCount(ofLine: lastLine)
+        return first..<max(first, end)
+    }
+
+    /// The extra rows `line` carries: those of the embed it is the last line of.
+    private func extraRows(afterLine line: Int) -> Int {
+        guard !embedStore.isEmpty,
+            let i = embedStore.index(containing: storage.lineStarts[line])
+        else { return 0 }
+        let embed = embedStore.all[i]
+        guard embed.extraRows > 0,
+            storage.lineIndex(containing: max(embed.range.location, embed.range.end - 1)) == line
+        else { return 0 }
+        return embed.extraRows
     }
 
     /// Where `embeds` lives, for the same reason as `decorationStore`.
@@ -346,8 +371,15 @@ final class TextLayoutEngine {
     /// edit replaced, in the text before it, which moves the decorations along.
     func applyEdit(_ result: TextStorage.ReplaceResult, replacing range: NSRange) {
         // Before measuring: measuring memoizes a typesetter that rows reuse.
-        decorationStore.applyEdit(range, newLength: range.length + result.offsetDelta)
-        embedStore.applyEdit(range, newLength: range.length + result.offsetDelta)
+        let newLength = range.length + result.offsetDelta
+        decorationStore.applyEdit(range, newLength: newLength)
+        // An embed the edit reaches into is dropped, and its extra rows go with
+        // it. Its last line can lie past the lines the edit touched.
+        let orphanedRowsEnd = embedStore.all
+            .filter { $0.extraRows > 0 && $0.range.end > range.location && $0.range.location < range.end }
+            .map { max(range.location + newLength, $0.range.end + result.offsetDelta) }
+            .max()
+        embedStore.applyEdit(range, newLength: newLength)
         let rowsBefore = wrap.totalVisualLines
         let firstVisual = wrap.firstVisualLine(ofLine: result.firstLine)
         wrap.spliceLines(
@@ -357,6 +389,9 @@ final class TextLayoutEngine {
         )
         for line in result.firstLine..<(result.firstLine + result.newLineCount) {
             measure(line: line)
+        }
+        if let orphanedRowsEnd {
+            measure(line: storage.lineIndex(containing: min(storage.length, max(0, orphanedRowsEnd - 1))))
         }
 
         // When the edit kept the total row count, every row outside the edited
@@ -404,7 +439,16 @@ final class TextLayoutEngine {
     private func measure(line: Int) {
         guard wrapWidth > 0 else { return }
         let content = storage.contentRange(ofLine: line)
-        guard content.length > 0, !isEmbedLine(line) else {
+        if isEmbedLine(line) {
+            // Extra rows start where the line's text ends, so the line's own row
+            // keeps all of its text and offsets in it still map to that row.
+            wrap.setSegments(
+                ofLine: line,
+                relativeStarts: [Int](repeating: content.length, count: extraRows(afterLine: line))
+            )
+            return
+        }
+        guard content.length > 0 else {
             wrap.setSegments(ofLine: line, relativeStarts: [])
             return
         }

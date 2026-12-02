@@ -104,6 +104,41 @@ struct DragAndDropTests {
         #expect(!(view.undoManager?.canUndo ?? false))
     }
 
+    @Test @MainActor func aDropInterceptorCanTakeTheDrop() {
+        let context = LayoutFixture.editorInWindow(text: "one two three")
+        let view = context.editor
+        let (info, _) = drag(over: view, at: 4)
+        var seen: [Int] = []
+        view.dropInterceptor = { _, index in
+            seen.append(index)
+            return true
+        }
+        #expect(view.performDragOperation(info))
+        #expect(seen == [4])
+        #expect(view.text == "one two three")
+
+        view.dropInterceptor = { _, _ in false }
+        #expect(view.performDragOperation(info))
+        #expect(view.text == "one /tmp/ftwo three")
+    }
+
+    @Test @MainActor func aPasteInterceptorCanTakeThePaste() {
+        let context = LayoutFixture.editorInWindow(text: "abc")
+        let view = context.editor
+        var pastes = 0
+        view.pasteInterceptor = { _ in
+            pastes += 1
+            return true
+        }
+        view.paste(nil)
+        #expect(pastes == 1)
+        #expect(view.text == "abc")
+
+        view.isEditable = false
+        view.paste(nil)
+        #expect(pastes == 1)
+    }
+
     @Test @MainActor func dragOverEditorReportsCopyAndDropsAtThePointer() {
         let context = LayoutFixture.editorInWindow(text: "one two three")
         let view = context.editor

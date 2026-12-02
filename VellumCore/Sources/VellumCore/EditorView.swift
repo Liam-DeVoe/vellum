@@ -36,8 +36,13 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
             guard font != oldValue else { return }
             engine.font = font
             layoutDidChange()
+            onFontChange?()
         }
     }
+
+    /// Called after `font` changes, including from the Bigger and Smaller
+    /// commands. `rowHeight` has its new value by then.
+    public var onFontChange: (() -> Void)?
 
     /// Visual width of a `\t`, measured in space-character advances. A tab
     /// renders to the next multiple of this width (elastic tab stops).
@@ -116,6 +121,18 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         set { setEmbeds(EmbedSet(newValue, length: storage.length)) }
     }
 
+    /// The height of one row of text. An embed's `extraRows` are this tall each.
+    public var rowHeight: CGFloat { engine.lineHeight }
+
+    /// Sees a paste before the editor reads the pasteboard. Return true to take
+    /// it, as a host does to paste something that isn't text, and the editor
+    /// inserts nothing. Only called while the editor is editable.
+    public var pasteInterceptor: ((NSPasteboard) -> Bool)?
+
+    /// Sees a drop of file URLs before the editor inserts their paths: the
+    /// pasteboard, and the offset the drop caret was at. Return true to take it.
+    public var dropInterceptor: ((NSPasteboard, Int) -> Bool)?
+
     /// The caret moved into an embed from the keyboard: the embed's view, the edge
     /// it came from, and the caret's x in this view's coordinates for vertical
     /// moves (nil for horizontal ones). The caret itself stays where it was; the
@@ -183,19 +200,21 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Puts each embed's view over its lines, across the full width.
     private func layoutEmbedViews() {
-        for embed in engine.embeds.all {
-            let range = embed.range
-            let firstLine = storage.lineIndex(containing: range.location)
-            let lastLine = storage.lineIndex(containing: max(range.location, range.end - 1))
-            let top = engine.visualLine(at: engine.visualIndex(forCharIndex: range.location)).topY
-            let frame = NSRect(
-                x: 0,
-                y: top,
-                width: bounds.width,
-                height: CGFloat(lastLine - firstLine + 1) * engine.lineHeight
-            )
+        for (index, embed) in engine.embeds.all.enumerated() {
+            let frame = embedFrame(index)
             if embed.view.frame != frame { embed.view.frame = frame }
         }
+    }
+
+    /// The rows of embed `index`, across the full width.
+    private func embedFrame(_ index: Int) -> NSRect {
+        let rows = engine.rows(ofEmbed: index)
+        return NSRect(
+            x: 0,
+            y: engine.visualLine(at: rows.lowerBound).topY,
+            width: bounds.width,
+            height: CGFloat(rows.count) * engine.lineHeight
+        )
     }
 
     /// True while focus is in one of the embeds' views.
@@ -378,6 +397,12 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     /// Fires once after every change to the text.
     public var onChange: (() -> Void)?
+
+    /// Called after an edit, just before `onChange`, with where each replacement
+    /// now sits in the text, in order. A deletion leaves an empty range. For a
+    /// host that keeps something in step with the text and can't afford to
+    /// rescan all of it on every change. `loadText` doesn't call it.
+    public var onEdits: (([NSRange]) -> Void)?
 
     /// Fires whenever the cursors change, including when an edit moves them and
     /// when `loadText` resets them.
@@ -620,6 +645,14 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     // MARK: - Public accessors
 
     public var text: String { storage.string }
+
+    /// Part of the text. Unlike `text`, costs only what it returns.
+    public func substring(with range: NSRange) -> String { storage.substring(range) }
+
+    /// The whole line holding `offset`, terminator included.
+    public func lineRange(containing offset: Int) -> NSRange {
+        storage.lineRange(storage.lineIndex(containing: offset))
+    }
     public var selectionRange: NSRange { primary.range }
     public var hasSelection: Bool { selections.hasRange }
     public var caret: Int { primary.head }
@@ -716,10 +749,33 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
                 embedRows.insert(v)
             }
             if let focused = focusedEmbedIndex {
-                let range = engine.embeds.all[focused].range
-                let first = engine.visualIndex(forCharIndex: range.location)
-                let last = engine.visualIndex(forCharIndex: max(range.location, range.end - 1))
-                focusedRows = embedRows.filter { $0 >= first && $0 <= last }
+                let focusedRange = engine.rows(ofEmbed: focused)
+                focusedRows = embedRows.filter { focusedRange.contains($0) }
+            }
+        }
+        // An embed with extra rows has no text on them for a selection to
+        // follow, so a selected one is filled whole rather than row by row.
+        var tallRows: Set<Int> = []
+        var tallFills: [CGRect] = []
+        if !embedRows.isEmpty {
+            let span = charSpan(ofRows: rows)
+            let embeds = engine.embeds
+            var i = max(0, embeds.firstIndex(startingAtOrAfter: span.location) - 1)
+            while i < embeds.all.count, embeds.all[i].range.location <= span.end {
+                defer { i += 1 }
+                guard embeds.all[i].extraRows > 0 else { continue }
+                let embedRowRange = engine.rows(ofEmbed: i)
+                for v in embedRowRange.clamped(to: rows) { tallRows.insert(v) }
+                let range = embeds.all[i].range
+                let selected = selections.indices(intersecting: range).contains {
+                    let r = selections.all[$0].range
+                    return r.location <= range.location && r.end >= range.end
+                }
+                guard selected, !focusedRows.contains(embedRowRange.lowerBound) else { continue }
+                var rect = embedFrame(i)
+                rect.origin.x = textInsets.left
+                rect.size.width = bounds.width - textInsets.left - textInsets.right
+                tallFills.append(backingAlignedRect(rect, options: .alignAllEdgesNearest))
             }
         }
 
@@ -745,11 +801,12 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
                 for rect in rowRects(
                     for: selections.all[i].range,
                     rows: rows,
-                    skipping: focusedRows
+                    skipping: focusedRows.union(tallRows)
                 ) {
                     rect.fill()
                 }
             }
+            for rect in tallFills { rect.fill() }
         }
 
         ctx.saveGState()
@@ -960,6 +1017,14 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         layoutDidChange()
         updateCaret()
         scrollCaretIntoView()
+        if let onEdits {
+            onEdits(
+                zip(batch.edits, batch.caretsAfter).map { edit, end in
+                    let length = edit.replacement.utf16.count
+                    return NSRange(location: end - length, length: length)
+                }
+            )
+        }
         onChange?()
     }
 
@@ -1714,9 +1779,15 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         carets.hideDropCaret()
+        guard isEditable else { return false }
+        let index = legalCaretOffset(charIndexAndAffinity(at: dropPoint(sender)).0)
+        if let dropInterceptor, dropInterceptor(sender.draggingPasteboard, index) {
+            window?.makeFirstResponder(self)
+            return true
+        }
         guard let text = Self.droppedPathText(from: sender.draggingPasteboard) else { return false }
         window?.makeFirstResponder(self)
-        insertDroppedText(text, at: legalCaretOffset(charIndexAndAffinity(at: dropPoint(sender)).0))
+        insertDroppedText(text, at: index)
         return true
     }
 
@@ -1838,7 +1909,9 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         editEachCursor { Edit(range: $0.range, replacement: "") }
     }
     @objc public func paste(_ sender: Any?) {
-        guard isEditable, let str = NSPasteboard.general.string(forType: .string) else { return }
+        guard isEditable else { return }
+        if let pasteInterceptor, pasteInterceptor(.general) { return }
+        guard let str = NSPasteboard.general.string(forType: .string) else { return }
         pasteText(str)
     }
 
