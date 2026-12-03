@@ -3,7 +3,9 @@ import AppKit
 /// Shows the images in an editor's text: each line reading `![](name)`
 /// (`ImageLine`) whose name the host has an image for is drawn by an
 /// `ImageEmbedView`. A line with a width, like `![|300](name)`, shows its image
-/// that wide, and resizing an image writes its new width into its line.
+/// that wide, and resizing an image writes its new width into its line. Images
+/// zoom with the text (`EditorView.fontScale`), and a line's width is the
+/// unzoomed one.
 ///
 /// It follows edits through `EditorView.onEdits`, and looks only at the lines an
 /// edit touched, so its work per keystroke doesn't grow with the document.
@@ -21,6 +23,7 @@ public final class ImageLines: NSObject {
     private var entries: [(name: String, view: ImageEmbedView)] = []
     private var layoutWidth: CGFloat = 0
     private var layoutRowHeight: CGFloat = 0
+    private var layoutScale: CGFloat = 1
 
     /// Called for each new image view, for the host to style.
     public var configureView: ((ImageEmbedView) -> Void)?
@@ -184,6 +187,7 @@ public final class ImageLines: NSObject {
         view.leftInset = editor.textInsets.left
         view.rightInset = editor.textInsets.right
         view.isEditable = editor.isEditable
+        view.scale = editor.fontScale
         view.onExit = { [weak self, weak view] edge in
             guard let self, let view else { return }
             self.editor.exitEmbed(view, toward: edge)
@@ -243,16 +247,20 @@ public final class ImageLines: NSObject {
     private func setEmbeds(_ embeds: [Embed]) {
         layoutWidth = editor.bounds.width
         layoutRowHeight = editor.rowHeight
+        layoutScale = editor.fontScale
         editor.embeds = embeds
     }
 
     @objc private func frameDidChange() { metricsDidChange() }
 
-    /// An image's rows depend on the editor's width and row height.
+    /// An image's rows depend on the editor's width, row height, and zoom.
     private func metricsDidChange() {
+        let scale = editor.fontScale
         guard !entries.isEmpty,
             editor.bounds.width != layoutWidth || editor.rowHeight != layoutRowHeight
+                || scale != layoutScale
         else { return }
+        for entry in entries { entry.view.scale = scale }
         layoutImages()
     }
 

@@ -2068,6 +2068,13 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// that font's size as the baseline instead of the built-in default.
     private var defaultFontSize: CGFloat?
 
+    /// How far the Bigger and Smaller commands have zoomed the text: the font's
+    /// size over the size ⌘0 goes back to. 1 until the first zoom.
+    public var fontScale: CGFloat {
+        guard let baseline = defaultFontSize, baseline > 0 else { return 1 }
+        return font.pointSize / baseline
+    }
+
     /// Resize the editor font by `delta` points, clamped to `[minFontSize,
     /// maxFontSize]`. Setting `font` re-measures the document via its `didSet`.
     private func adjustFontSize(by delta: CGFloat) {

@@ -281,6 +281,40 @@ struct ImageDocumentTests {
         #expect(view.width == 120)
     }
 
+    @Test func imagesZoomWithTheText() throws {
+        let (context, lines) = try tracked("![](a.png)\n![|120](a.png)\n")
+        let editor = context.editor
+        let views = editor.embeds.compactMap { $0.view as? ImageEmbedView }
+        let baseline = editor.font.pointSize
+
+        editor.makeTextBigger(nil)
+        editor.makeTextBigger(nil)
+        let scale = (baseline + 4) / baseline
+        #expect(editor.fontScale == scale)
+        #expect(views.map(\.scale) == [scale, scale])
+        // The line's width is still the unzoomed one.
+        #expect(views.map(\.width) == [nil, 120])
+        #expect(editor.text == "![](a.png)\n![|120](a.png)\n")
+        let padding = 2 * ImageEmbedView.verticalPadding
+        // a.png is square, so the second image is 120 * scale tall.
+        #expect(
+            editor.embeds[1].extraRows
+                == Int(ceil(((120 * scale).rounded() + padding) / editor.rowHeight)) - 1
+        )
+
+        // A resize while zoomed records the unzoomed width.
+        views[1].select()
+        let shown = (120 * scale).rounded()
+        dragHandle(of: views[1], shownAt: shown, by: -40)
+        let width = ((shown - 40) / scale).rounded()
+        #expect(views[1].width == width)
+        #expect(editor.text == "![](a.png)\n![|\(Int(width))](a.png)\n")
+
+        editor.resetFontSize(nil)
+        #expect(views.map(\.scale) == [1, 1])
+        #expect(lines.names == ["a.png", "a.png"])
+    }
+
     @Test func aResizeStopsAtTheTextWidthAndAMinimum() throws {
         let (context, lines) = try tracked("![](a.png)\n")
         let editor = context.editor

@@ -5,7 +5,8 @@ import Quartz
 ///
 /// The image is drawn at its own size, shrunk to fit the text width and
 /// `maxImageHeight`, and never enlarged. With a `width` it's drawn that wide
-/// instead. Give the embed `extraRows(...)` so the rows under it are tall enough.
+/// instead. All three sizes are multiplied by `scale`, which is how the image
+/// follows the editor's zoom. Give the embed `extraRows(...)` so the rows under it are tall enough.
 ///
 /// Clicking the image, or arrowing into it (pass the view on from
 /// `EditorView.onEnterEmbed` to `select()`), selects it. While it's selected:
@@ -49,6 +50,16 @@ public final class ImageEmbedView: NSView {
     public var width: CGFloat? {
         didSet {
             guard width != oldValue else { return }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    /// Multiplies the image's own size, `width`, and `maxImageHeight`. A host
+    /// sets it to `EditorView.fontScale` so images zoom with the text. The image
+    /// is still shrunk to fit the text width.
+    public var scale: CGFloat = 1 {
+        didSet {
+            guard scale != oldValue else { return }
             needsDisplay = true
             window?.invalidateCursorRects(for: self)
         }
@@ -97,13 +108,15 @@ public final class ImageEmbedView: NSView {
     }
 
     /// The size the image is drawn at where the text is `textWidth` wide.
-    /// `maxHeight` only limits an image without a `width`.
+    /// `maxHeight` only limits an image without a `width`, and isn't scaled
+    /// here.
     private func displaySize(textWidth: CGFloat, maxHeight: CGFloat) -> NSSize {
         guard let image else { return .zero }
         if let width {
-            return Self.displaySize(of: image.size, width: min(width, textWidth))
+            return Self.displaySize(of: image.size, width: min(width * scale, textWidth))
         }
-        return Self.displaySize(of: image.size, maxWidth: textWidth, maxHeight: maxHeight)
+        let scaled = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        return Self.displaySize(of: scaled, maxWidth: textWidth, maxHeight: maxHeight)
     }
 
     /// The `Embed.extraRows` this image needs in an editor `width` wide whose
@@ -111,7 +124,10 @@ public final class ImageEmbedView: NSView {
     /// fits on the line.
     public func extraRows(width: CGFloat, rowHeight: CGFloat) -> Int {
         guard image != nil, rowHeight > 0 else { return 0 }
-        let size = displaySize(textWidth: width - leftInset - rightInset, maxHeight: maxImageHeight)
+        let size = displaySize(
+            textWidth: width - leftInset - rightInset,
+            maxHeight: maxImageHeight * scale
+        )
         let top = resize?.top ?? Self.verticalPadding
         let rows = Int(ceil((top + size.height + Self.verticalPadding) / rowHeight))
         return max(0, rows - 1)
@@ -124,7 +140,7 @@ public final class ImageEmbedView: NSView {
         guard image != nil else { return .zero }
         let size = displaySize(
             textWidth: bounds.width - leftInset - rightInset,
-            maxHeight: min(maxImageHeight, bounds.height - 2 * Self.verticalPadding)
+            maxHeight: min(maxImageHeight * scale, bounds.height - 2 * Self.verticalPadding)
         )
         return NSRect(
             x: leftInset,
@@ -208,8 +224,9 @@ public final class ImageEmbedView: NSView {
         }
         let textWidth = bounds.width - leftInset - rightInset
         let newWidth = max(Self.minWidth, min(target.rounded(), textWidth))
-        guard newWidth != imageRect.width else { return }
-        width = newWidth
+        guard newWidth != imageRect.width, scale > 0 else { return }
+        // `width` is the unzoomed width, which is what the line records.
+        width = newWidth / scale
         onResize?()
     }
 
