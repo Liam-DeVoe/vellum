@@ -62,8 +62,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
         editor.loadText(text)
         editor.onChange = { [weak self] in self?.isDirty = true }
+        editor.copyInterceptor = { [weak self] text, pasteboard in
+            // Without images no line can show one, and a large copy isn't scanned.
+            guard let self, !self.imageData.isEmpty else { return false }
+            return CopiedText.write(text, image: { self.imageData[$0] }, to: pasteboard)
+        }
         editor.pasteInterceptor = { [weak self] pasteboard in
             guard let self else { return false }
+            if self.pasteCopiedText(from: pasteboard) { return true }
             return self.insertImages(from: pasteboard, replacing: self.editor.selectionRange)
         }
         editor.dropInterceptor = { [weak self] pasteboard, index in
@@ -98,6 +104,23 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         guard let image = imageData[name].flatMap({ NSImage(data: $0) }) else { return nil }
         decodedImages[name] = image
         return image
+    }
+
+    /// Pastes text copied from a vellum document along with the images it shows.
+    /// Returns false, having done nothing, if that isn't what `pasteboard` holds.
+    ///
+    /// This comes before `insertImages`, which would see only the image files
+    /// such a copy carries and drop the text.
+    private func pasteCopiedText(from pasteboard: NSPasteboard) -> Bool {
+        guard let copied = CopiedText.read(from: pasteboard) else { return false }
+        // A name this document already has keeps its image. Names are random, so
+        // the same name means the same image, copied from here or from a copy of
+        // this file.
+        imageData.merge(copied.images) { mine, _ in mine }
+        // Made on first use, and it has to exist to see the paste.
+        _ = imageLines
+        editor.pasteText(copied.text)
+        return true
     }
 
     /// Takes the images a paste carries into the document and shows them in

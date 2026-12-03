@@ -124,6 +124,12 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     /// The height of one row of text. An embed's `extraRows` are this tall each.
     public var rowHeight: CGFloat { engine.lineHeight }
 
+    /// Sees a copy or cut before the editor writes to the pasteboard: the text,
+    /// and the pasteboard it's going to. Return true to take it, as a host does
+    /// to copy the text in more forms than plain text, and the editor writes
+    /// nothing.
+    public var copyInterceptor: ((String, NSPasteboard) -> Bool)?
+
     /// Sees a paste before the editor reads the pasteboard. Return true to take
     /// it, as a host does to paste something that isn't text, and the editor
     /// inserts nothing. Only called while the editor is editable.
@@ -1966,11 +1972,19 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
 
     // MARK: - Standard edit actions
 
-    @objc public func copy(_ sender: Any?) {
+    @objc public func copy(_ sender: Any?) { copy(to: .general) }
+
+    /// Copies the selection to `pasteboard`.
+    func copy(to pasteboard: NSPasteboard) {
         guard hasSelection else { return }
-        let pb = NSPasteboard.general
-        pb.declareTypes([.string], owner: nil)
-        pb.setString(selectedText, forType: .string)
+        write(selectedText, to: pasteboard)
+    }
+
+    /// Puts copied or cut text on `pasteboard`, unless the host takes it.
+    private func write(_ text: String, to pasteboard: NSPasteboard) {
+        if let copyInterceptor, copyInterceptor(text, pasteboard) { return }
+        pasteboard.declareTypes([.string], owner: nil)
+        pasteboard.setString(text, forType: .string)
     }
     /// With nothing selected, cuts the line of each caret. TextEdit does
     /// nothing then; this follows VSCode.
@@ -1988,8 +2002,7 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
     func cutLines(to pasteboard: NSPasteboard) {
         let operations = lineOperations
         guard isEditable, let plan = operations.deleteLines() else { return }
-        pasteboard.declareTypes([.string], owner: nil)
-        pasteboard.setString(operations.touchedLinesText(), forType: .string)
+        write(operations.touchedLinesText(), to: pasteboard)
         apply(plan, actionName: "Cut")
     }
     @objc public func paste(_ sender: Any?) {
@@ -1999,9 +2012,9 @@ public final class EditorView: NSView, NSUserInterfaceValidations {
         pasteText(str)
     }
 
-    /// Inserts clipboard text at every cursor. Split out from `paste(_:)` so the
-    /// distribution rule can be exercised without the shared pasteboard.
-    func pasteText(_ str: String) {
+    /// Inserts `str` at every cursor, as a paste of that text does. For a host
+    /// whose `pasteInterceptor` takes a paste that is partly text.
+    public func pasteText(_ str: String) {
         let pieces = Self.pasteDistribution(of: str, across: selections.count)
         if !pieces.isEmpty {
             endTypingGroup()

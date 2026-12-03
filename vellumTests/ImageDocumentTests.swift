@@ -422,4 +422,94 @@ struct ImageDocumentTests {
         #expect(view.pasteInterceptor?(pb) == false)
         #expect(view.text.isEmpty)
     }
+
+    // MARK: - Copying
+
+    private func fileURLs(on pasteboard: NSPasteboard) -> [URL] {
+        pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            as? [URL] ?? []
+    }
+
+    @Test func textWithoutImagesIsNotCopiedSpecially() throws {
+        let pb = pasteboard { $0.setString("untouched", forType: .string) }
+        let known = ["a.png": try png()]
+        #expect(!CopiedText.write("one\n![](other.png)\nsee ![](a.png)", image: { known[$0] }, to: pb))
+        #expect(pb.string(forType: .string) == "untouched")
+    }
+
+    @Test func copiedTextKeepsItsPlainTextAndCarriesEachImageAsAFile() throws {
+        let a = try png()
+        let b = try png(width: 20)
+        let known = ["a.png": a, "b.png": b]
+        let text = "one\n![](a.png)\ntwo\n![](b.png)\n![](a.png)"
+        let pb = pasteboard { _ in }
+        #expect(CopiedText.write(text, image: { known[$0] }, to: pb))
+
+        #expect(pb.string(forType: .string) == text)
+        let urls = fileURLs(on: pb)
+        #expect(urls.map(\.lastPathComponent) == ["a.png", "b.png"])
+        #expect(try urls.map { try Data(contentsOf: $0) } == [a, b])
+        // The text is in the first item alone, where apps that want text look.
+        #expect(pb.pasteboardItems?.first?.types.contains(.fileURL) == false)
+
+        let read = try #require(CopiedText.read(from: pb))
+        #expect(read.text == text)
+        #expect(read.images == known)
+    }
+
+    @Test func richTextFormsHaveTheImagesInPlace() throws {
+        let known = ["a.png": try png(width: 40, height: 20)]
+        let text = "a < b\n![shot|300](a.png)\n  end"
+        let pb = pasteboard { _ in }
+        #expect(CopiedText.write(text, image: { known[$0] }, to: pb))
+
+        let html = try #require(pb.string(forType: .html))
+        let base64 = known["a.png"]!.base64EncodedString()
+        #expect(
+            html.contains(
+                #"a &lt; b<br><img src="data:image/png;base64,\#(base64)" alt="shot" width="300"><br>  end"#
+            )
+        )
+
+        let rtfd = try #require(pb.data(forType: .rtfd))
+        let rich = try #require(NSAttributedString(rtfd: rtfd, documentAttributes: nil))
+        #expect(rich.string == "a < b\n\u{FFFC}\n  end")
+        let attachment = try #require(
+            rich.attribute(.attachment, at: 6, effectiveRange: nil) as? NSTextAttachment
+        )
+        #expect(attachment.fileWrapper?.regularFileContents == known["a.png"])
+        #expect(attachment.fileWrapper?.preferredFilename == "a.png")
+    }
+
+    @Test func aCopyFromOneDocumentPastesIntoAnotherWithItsImages() throws {
+        let data = try png()
+        let source = EditorWindowController(untitledNumber: 1)
+        let from = editor(of: source)
+        from.replaceCharacters(in: NSRange(location: 0, length: 0), with: "before\nafter")
+        #expect(from.dropInterceptor?(pasteboard { $0.setData(data, forType: .png) }, 7) == true)
+
+        let pb = pasteboard { _ in }
+        from.selectAll(nil)
+        from.copy(to: pb)
+        #expect(pb.string(forType: .string) == from.text)
+        #expect(fileURLs(on: pb).count == 1)
+
+        let target = EditorWindowController(untitledNumber: 2)
+        let into = editor(of: target)
+        #expect(into.pasteInterceptor?(pb) == true)
+        #expect(into.text == from.text)
+        #expect(into.embeds.count == 1)
+        #expect(ImageDocument.parse(target.fileContents).images.values.map { $0 } == [data])
+    }
+
+    @Test func aDocumentWithoutImagesCopiesPlainText() {
+        let controller = EditorWindowController(untitledNumber: 1)
+        let view = editor(of: controller)
+        view.replaceCharacters(in: NSRange(location: 0, length: 0), with: "![](a.png)\n")
+        let pb = pasteboard { _ in }
+        view.selectAll(nil)
+        view.copy(to: pb)
+        #expect(pb.string(forType: .string) == "![](a.png)\n")
+        #expect(pb.data(forType: CopiedText.type) == nil)
+    }
 }

@@ -122,6 +122,30 @@ struct DragAndDropTests {
         #expect(view.text == "one /tmp/ftwo three")
     }
 
+    @Test @MainActor func aCopyInterceptorCanTakeTheCopy() {
+        let view = LayoutFixture.editorInWindow(text: "abc def").editor
+        view.setSelection(NSRange(location: 0, length: 3))
+        let pb = pasteboard { _ in }
+        view.copy(to: pb)
+        #expect(pb.string(forType: .string) == "abc")
+
+        var copied: [String] = []
+        view.copyInterceptor = { text, _ in
+            copied.append(text)
+            return text == "abc"
+        }
+        pb.clearContents()
+        view.copy(to: pb)
+        #expect(copied == ["abc"])
+        #expect(pb.string(forType: .string) == nil)
+
+        // One it turns down is copied as usual.
+        view.setSelection(NSRange(location: 4, length: 3))
+        view.copy(to: pb)
+        #expect(copied == ["abc", "def"])
+        #expect(pb.string(forType: .string) == "def")
+    }
+
     @Test @MainActor func aPasteInterceptorCanTakeThePaste() {
         let context = LayoutFixture.editorInWindow(text: "abc")
         let view = context.editor

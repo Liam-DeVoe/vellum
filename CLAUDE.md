@@ -38,7 +38,8 @@ VellumCore
   ImageLines                   (keeps an editor's image lines shown, looking only at edited lines)
     ├── ImageLine              (the `![](name)` line syntax)
     ├── ImageEmbedView         (draws one image as an embed)
-    └── PasteboardImage        (the images a paste or drop carries)
+    ├── PasteboardImage        (the images a paste or drop carries)
+    └── CopiedText             (copied text with images, in every form other apps take)
 ```
 
 A document can hold images. A pasted or dropped image is stored in the document's own file, after the text, and the text shows it with a line reading `![](name)`. `ImageDocument` documents the format. The file is still saved as `.txt`, so other editors show the text followed by a block of base64.
