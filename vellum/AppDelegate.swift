@@ -100,6 +100,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// Adds "New Document" to the Dock menu, like TextEdit. The Dock only asks
+    /// for this while the app is running.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(
+            withTitle: "New Document", action: #selector(newDocumentFromDockMenu(_:)),
+            keyEquivalent: ""
+        ).target = self
+        return menu
+    }
+
+    /// The Dock menu can be used while another app is frontmost, so bring
+    /// vellum forward or the new window opens behind that app.
+    @objc private func newDocumentFromDockMenu(_ sender: Any?) {
+        NSApp.activate(ignoringOtherApps: true)
+        newDocument(sender)
+    }
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { return true }
 
     // MARK: - Document lifecycle
